@@ -67,6 +67,43 @@ export async function createSlideFrame(
 }
 
 /**
+ * Create a Figma Slides `SlideNode` for a slide (Figma Slides editor only).
+ *
+ * Figma Slides decks have a fixed slide size, which usually differs from the
+ * PPTX aspect ratio. We build the slide content as a normal Frame (reusing
+ * `createSlideFrame`) and then letterbox it into the slide: scale to fit while
+ * preserving aspect ratio, then center. The slide background stays white so
+ * any letterbox margins read as intentional padding.
+ */
+export async function createSlideNode(
+  slide: PPTXSlide,
+  width: number,
+  height: number,
+  options: ImportOptions,
+  slideIndex: number
+): Promise<SlideNode> {
+  const slideNode = figma.createSlide();
+  slideNode.name = options.preserveNames ? `Slide ${slide.index}` : `Slide ${slideIndex + 1}`;
+  slideNode.fills = [{ type: 'SOLID', color: { r: 1, g: 1, b: 1 } }];
+
+  // Build the content (background + elements) as a frame, reusing the exact
+  // same assembly logic as the Design-editor path.
+  const content = await createSlideFrame(slide, width, height, options, slideIndex);
+  content.name = 'Content';
+  slideNode.appendChild(content);
+
+  // Letterbox: scale to fit the fixed slide size, preserving aspect ratio.
+  const scale = Math.min(slideNode.width / width, slideNode.height / height);
+  if (scale > 0 && scale !== 1) {
+    content.rescale(scale);
+  }
+  content.x = (slideNode.width - content.width) / 2;
+  content.y = (slideNode.height - content.height) / 2;
+
+  return slideNode;
+}
+
+/**
  * Convert hex color to RGB
  */
 export function hexToRgb(hex: string): RGB {

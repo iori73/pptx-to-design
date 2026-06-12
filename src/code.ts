@@ -16,7 +16,7 @@ if (typeof setImmediate === 'undefined') {
 }
 
 import { parsePPTX, PPTXParseResult } from './parser/pptxParser';
-import { createSlideFrame, ImportOptions } from './converters/slideConverter';
+import { createSlideFrame, createSlideNode, ImportOptions } from './converters/slideConverter';
 import { PPTXSlide } from './types/pptx';
 
 // Show UI
@@ -129,39 +129,71 @@ async function handleImport(arrayBuffer: ArrayBuffer, options: ImportOptions): P
 
     sendProgress(30, `Found ${parseResult.slides.length} slide(s). Creating Figma elements...`);
 
-    // Create slides in Figma
-    const createdFrames: FrameNode[] = [];
     const totalSlides = parseResult.slides.length;
 
-    for (let i = 0; i < totalSlides; i++) {
-      const slide = parseResult.slides[i];
-      const progressPercent = 30 + Math.floor((i / totalSlides) * 60);
-      sendProgress(progressPercent, `Converting slide ${i + 1}/${totalSlides}...`);
+    if (figma.editorType === 'slides') {
+      // Figma Slides editor: build a SlideNode per slide. The deck handles
+      // layout/positioning automatically, so no row layout is needed.
+      const createdSlides: SlideNode[] = [];
+      for (let i = 0; i < totalSlides; i++) {
+        const slide = parseResult.slides[i];
+        const progressPercent = 30 + Math.floor((i / totalSlides) * 60);
+        sendProgress(progressPercent, `Converting slide ${i + 1}/${totalSlides}...`);
 
-      const frame = await createSlideFrame(
-        slide,
-        parseResult.slideWidth,
-        parseResult.slideHeight,
-        options,
-        i
-      );
-
-      createdFrames.push(frame);
-    }
-
-    // Position frames in a row
-    if (options.separateFrames && createdFrames.length > 1) {
-      let offsetX = 0;
-      for (const frame of createdFrames) {
-        frame.x = offsetX;
-        frame.y = 0;
-        offsetX += frame.width + 50; // 50px gap between slides
+        const slideNode = await createSlideNode(
+          slide,
+          parseResult.slideWidth,
+          parseResult.slideHeight,
+          options,
+          i
+        );
+        createdSlides.push(slideNode);
       }
-    }
 
-    // Select the created frames
-    figma.currentPage.selection = createdFrames;
-    figma.viewport.scrollAndZoomIntoView(createdFrames);
+      // Focus the first created slide. Selection/viewport APIs behave
+      // differently in the Slides editor, so guard against failures — the
+      // import itself has already succeeded by this point.
+      try {
+        if (createdSlides.length > 0) {
+          figma.currentPage.selection = [createdSlides[0]];
+          figma.viewport.scrollAndZoomIntoView([createdSlides[0]]);
+        }
+      } catch (e) {
+        console.warn('Could not focus created slide:', e);
+      }
+    } else {
+      // Figma Design editor: build a Frame per slide and lay them out in a row.
+      const createdFrames: FrameNode[] = [];
+      for (let i = 0; i < totalSlides; i++) {
+        const slide = parseResult.slides[i];
+        const progressPercent = 30 + Math.floor((i / totalSlides) * 60);
+        sendProgress(progressPercent, `Converting slide ${i + 1}/${totalSlides}...`);
+
+        const frame = await createSlideFrame(
+          slide,
+          parseResult.slideWidth,
+          parseResult.slideHeight,
+          options,
+          i
+        );
+
+        createdFrames.push(frame);
+      }
+
+      // Position frames in a row
+      if (options.separateFrames && createdFrames.length > 1) {
+        let offsetX = 0;
+        for (const frame of createdFrames) {
+          frame.x = offsetX;
+          frame.y = 0;
+          offsetX += frame.width + 50; // 50px gap between slides
+        }
+      }
+
+      // Select the created frames
+      figma.currentPage.selection = createdFrames;
+      figma.viewport.scrollAndZoomIntoView(createdFrames);
+    }
 
     sendProgress(100, 'Import complete!');
     

@@ -377,11 +377,17 @@ function parseStyleRefs(
 
   const lnRef = getChildByLocalName(style, 'lnRef');
   if (lnRef) {
-    const color = parseColor(lnRef, context.theme?.colors);
-    if (color) {
-      const idx = getAttributeAsNumber(lnRef, 'idx', 1);
-      // Theme line widths grow with idx (~0.5/1/1.5pt). Approximate.
-      result.stroke = { color, width: Math.max(0.75, idx * 0.75), opacity: 1, dashPattern: 'solid' };
+    const idx = getAttribute(lnRef, 'idx');
+    // lnRef/@idx="0" means "no outline" in OOXML (mirrors the fillRef idx="0"
+    // case above). Treating it as a stroke produces phantom borders on shapes
+    // that the source deck intends to have no border.
+    if (idx !== '0') {
+      const color = parseColor(lnRef, context.theme?.colors);
+      if (color) {
+        const idxNum = parseInt(idx ?? '', 10) || 1;
+        // Theme line widths grow with idx (~0.5/1/1.5pt). Approximate.
+        result.stroke = { color, width: Math.max(0.75, idxNum * 0.75), opacity: 1, dashPattern: 'solid' };
+      }
     }
   }
 
