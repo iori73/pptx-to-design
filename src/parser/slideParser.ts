@@ -13,6 +13,9 @@ import {
   PPTXShapeType,
   PPTXFill,
   PPTXStroke,
+  PPTXBackground,
+  PlaceholderDef,
+  TextStyleDef,
   emuToPixels,
   ConversionContext,
 } from '../types/pptx';
@@ -30,10 +33,13 @@ import {
   parseColor,
   parseLineProperties,
   parseFillProperties,
+  resolveThemeFont,
 } from './xmlUtils';
+import { parseBackground } from './layoutParser';
 
 /**
- * Parse a slide XML content
+ * Parse a slide XML content.
+ * Merges layout decoration elements and resolves background via inheritance chain.
  */
 export function parseSlide(
   slideXml: string,
@@ -43,17 +49,31 @@ export function parseSlide(
   const doc = parseXML(slideXml);
   const elements: PPTXElement[] = [];
 
-  // Find the shape tree (spTree)
+  // 1. Add layout decoration elements first (behind slide content)
+  if (context.layout?.elements) {
+    elements.push(...context.layout.elements);
+  }
+
+  // 2. Parse slide-specific elements (on top of layout elements)
   const spTree = getElementByLocalName(doc, 'spTree');
   if (spTree) {
     parseShapeTree(spTree, elements, context);
   }
+
+  // 3. Resolve background via inheritance: slide → layout → master
+  const slideBackground = parseBackground(
+    doc, context.relationships, context.mediaFiles, context.theme
+  );
+  const background = slideBackground
+    || context.layout?.background
+    || context.master?.background;
 
   return {
     index: slideIndex,
     width: context.slideWidth,
     height: context.slideHeight,
     elements,
+    background,
   };
 }
 
@@ -102,45 +122,88 @@ function parseElement(
 }
 
 /**
- * Parse shape element
+ * Parse shape element with placeholder resolution.
+ * If the shape is a placeholder (has <p:ph>), falls back to the layout for position/style.
  */
 function parseShape(
   shapeElement: ParsedElement,
   context: ConversionContext
 ): PPTXTextElement | PPTXShapeElement | null {
-  // Get shape properties
   const spPr = getChildByLocalName(shapeElement, 'spPr');
-  if (!spPr) return null;
 
-  // Get transform (position and size)
-  const xfrm = getChildByLocalName(spPr, 'xfrm');
-  if (!xfrm) return null;
-
-  const position = parseTransform(xfrm);
-  if (!position) return null;
-
-  // Get non-visual properties for name
+  // Check for placeholder
   const nvSpPr = getChildByLocalName(shapeElement, 'nvSpPr');
+  const nvPr = nvSpPr ? getChildByLocalName(nvSpPr, 'nvPr') : null;
+  const ph = nvPr ? getChildByLocalName(nvPr, 'ph') : null;
+
+  // Try to get position from slide's spPr
+  let position: { x: number; y: number; width: number; height: number; rotation?: number } | null = null;
+  let defaultTextStyle: TextStyleDef | undefined;
+
+  const xfrm = spPr ? getChildByLocalName(spPr, 'xfrm') : null;
+  if (xfrm) {
+    position = parseTransform(xfrm);
+  }
+
+  // Resolve the matching layout placeholder (used for position fallback AND for
+  // default text style — even when the slide supplies its own position, the
+  // text styling is still inherited from the layout/master placeholder chain).
+  let layoutPhStyle: TextStyleDef | undefined;
+  if (ph) {
+    const phType = getAttribute(ph, 'type') || undefined;
+    const phIdx = getAttributeAsNumber(ph, 'idx', -1);
+
+    if (context.layout) {
+      const layoutPh = findPlaceholder(context.layout.placeholders, phType, phIdx >= 0 ? phIdx : undefined);
+      if (layoutPh) {
+        if (!position) {
+          position = { x: layoutPh.x, y: layoutPh.y, width: layoutPh.width, height: layoutPh.height };
+        }
+        layoutPhStyle = layoutPh.defaultTextStyle;
+      }
+    }
+
+    // Build the inherited default text style: master placeholder style as the
+    // base, layout placeholder style overriding it.
+    const masterStyle = resolveMasterPlaceholderStyle(phType, phIdx, context.master);
+    defaultTextStyle = mergeTextStyles(masterStyle, layoutPhStyle);
+  }
+
+  // If still no position, skip this element
+  if (!position) return null;
+  // Also skip if spPr is completely missing (not just empty)
+  if (!spPr && !ph) return null;
+
   const cNvPr = nvSpPr ? getChildByLocalName(nvSpPr, 'cNvPr') : null;
   const name = cNvPr ? getAttribute(cNvPr, 'name') || undefined : undefined;
 
-  // Check if it's a text box or shape
   const txBody = getChildByLocalName(shapeElement, 'txBody');
-  const prstGeom = getChildByLocalName(spPr, 'prstGeom');
+  const prstGeom = spPr ? getChildByLocalName(spPr, 'prstGeom') : null;
   const prst = prstGeom ? getAttribute(prstGeom, 'prst') : null;
 
-  // Parse fill and stroke
-  const fill = parseFillFromSpPr(spPr, context);
-  const stroke = parseStrokeFromSpPr(spPr, context);
+  // Parse fill and stroke from slide's spPr (may be empty for placeholders)
+  let fill = spPr ? parseFillFromSpPr(spPr, context) : undefined;
+  let stroke = spPr ? parseStrokeFromSpPr(spPr, context) : undefined;
 
-  // If it has text content, check if it's primarily a text element
+  // Resolve theme style references (<p:style> fillRef / lnRef). Very common:
+  // PowerPoint shapes often carry no explicit fill in spPr and instead reference
+  // a theme fill/line style. Without this, such shapes render invisible.
+  const styleRefs = parseStyleRefs(shapeElement, context);
+  if (!fill && styleRefs.fill) fill = styleRefs.fill;
+  if (!stroke && styleRefs.stroke) stroke = styleRefs.stroke;
+
+  // A shape's <p:style> fontRef sets the default text color (e.g. white text on
+  // a colored shape). Apply it when the runs don't specify their own color.
+  if (styleRefs.fontColor && !defaultTextStyle?.color) {
+    defaultTextStyle = { ...(defaultTextStyle || {}), color: styleRefs.fontColor };
+  }
+
   if (txBody) {
-    const paragraphs = parseTxBody(txBody, context);
+    const paragraphs = parseTxBody(txBody, context, defaultTextStyle);
     const hasVisibleShape = fill?.type !== 'none' || stroke !== undefined;
     const isTextBox = prst === 'rect' && !hasVisibleShape;
 
     if (isTextBox || prst === null) {
-      // Text element
       const textElement: PPTXTextElement = {
         type: 'text',
         ...position,
@@ -150,7 +213,6 @@ function parseShape(
       };
       return textElement;
     } else {
-      // Shape with text
       const shapeType = mapPresetGeometry(prst || 'rect');
       const shapeResult: PPTXShapeElement = {
         type: 'shape',
@@ -166,7 +228,6 @@ function parseShape(
     }
   }
 
-  // Pure shape without text
   const shapeType = mapPresetGeometry(prst || 'rect');
   return {
     type: 'shape',
@@ -180,11 +241,75 @@ function parseShape(
 }
 
 /**
+ * Resolve the master text style for a placeholder type/idx (title vs body level).
+ */
+function resolveMasterPlaceholderStyle(
+  phType: string | undefined,
+  phIdx: number,
+  master?: ConversionContext['master'],
+): TextStyleDef | undefined {
+  if (!master?.textStyles) return undefined;
+  if (phType === 'title' || phType === 'ctrTitle') {
+    return master.textStyles.titleStyle?.[0];
+  }
+  // body, subTitle, or any other placeholder falls back to the body styles.
+  const level = phIdx >= 0 ? phIdx : 0;
+  const body = master.textStyles.bodyStyle;
+  if (body && body.length > 0) {
+    return body[Math.min(level, body.length - 1)];
+  }
+  return undefined;
+}
+
+/** Merge two text styles; defined keys in `over` win over `base`. */
+function mergeTextStyles(base?: TextStyleDef, over?: TextStyleDef): TextStyleDef | undefined {
+  if (!base) return over;
+  if (!over) return base;
+  const merged: TextStyleDef = { ...base };
+  if (over.fontSize !== undefined) merged.fontSize = over.fontSize;
+  if (over.fontWeight !== undefined) merged.fontWeight = over.fontWeight;
+  if (over.fontStyle !== undefined) merged.fontStyle = over.fontStyle;
+  if (over.fontFamily !== undefined) merged.fontFamily = over.fontFamily;
+  if (over.color !== undefined) merged.color = over.color;
+  return merged;
+}
+
+/**
+ * Find a matching placeholder definition from the layout.
+ * Matches by type first, then by idx if type doesn't match.
+ */
+function findPlaceholder(
+  placeholders: PlaceholderDef[],
+  phType?: string,
+  phIdx?: number,
+): PlaceholderDef | undefined {
+  // First try exact match on type + idx
+  if (phType && phIdx !== undefined) {
+    const exact = placeholders.find(p => p.type === phType && p.idx === phIdx);
+    if (exact) return exact;
+  }
+
+  // Then try matching by type only
+  if (phType) {
+    const byType = placeholders.find(p => p.type === phType);
+    if (byType) return byType;
+  }
+
+  // Then try matching by idx only
+  if (phIdx !== undefined) {
+    const byIdx = placeholders.find(p => p.idx === phIdx);
+    if (byIdx) return byIdx;
+  }
+
+  return undefined;
+}
+
+/**
  * Parse transform element to get position and size
  */
 function parseTransform(
   xfrm: ParsedElement
-): { x: number; y: number; width: number; height: number; rotation?: number } | null {
+): { x: number; y: number; width: number; height: number; rotation?: number; flipH?: boolean; flipV?: boolean } | null {
   const off = getChildByLocalName(xfrm, 'off');
   const ext = getChildByLocalName(xfrm, 'ext');
 
@@ -199,7 +324,10 @@ function parseTransform(
   const rot = getAttributeAsNumber(xfrm, 'rot', 0);
   const rotation = rot !== 0 ? rot / 60000 : undefined;
 
-  return { x, y, width, height, rotation };
+  const flipH = getAttribute(xfrm, 'flipH') === '1' || getAttribute(xfrm, 'flipH') === 'true';
+  const flipV = getAttribute(xfrm, 'flipV') === '1' || getAttribute(xfrm, 'flipV') === 'true';
+
+  return { x, y, width, height, rotation, flipH: flipH || undefined, flipV: flipV || undefined };
 }
 
 /**
@@ -214,6 +342,50 @@ function parseFillFromSpPr(spPr: ParsedElement, context: ConversionContext): PPT
     color: fillResult.color,
     opacity: fillResult.opacity,
   };
+}
+
+/**
+ * Resolve theme style references from a shape's <p:style> element.
+ * fillRef/lnRef carry an idx into the theme format scheme plus a color override;
+ * we approximate the effective fill/stroke using that color.
+ */
+function parseStyleRefs(
+  shapeElement: ParsedElement,
+  context: ConversionContext,
+): { fill?: PPTXFill; stroke?: PPTXStroke; fontColor?: string } {
+  const style = getChildByLocalName(shapeElement, 'style');
+  if (!style) return {};
+
+  const result: { fill?: PPTXFill; stroke?: PPTXStroke; fontColor?: string } = {};
+
+  const fontRef = getChildByLocalName(style, 'fontRef');
+  if (fontRef) {
+    const color = parseColor(fontRef, context.theme?.colors);
+    if (color) result.fontColor = color;
+  }
+
+  const fillRef = getChildByLocalName(style, 'fillRef');
+  if (fillRef) {
+    const idx = getAttribute(fillRef, 'idx');
+    if (idx === '0') {
+      result.fill = { type: 'none' };
+    } else {
+      const color = parseColor(fillRef, context.theme?.colors);
+      if (color) result.fill = { type: 'solid', color, opacity: 1 };
+    }
+  }
+
+  const lnRef = getChildByLocalName(style, 'lnRef');
+  if (lnRef) {
+    const color = parseColor(lnRef, context.theme?.colors);
+    if (color) {
+      const idx = getAttributeAsNumber(lnRef, 'idx', 1);
+      // Theme line widths grow with idx (~0.5/1/1.5pt). Approximate.
+      result.stroke = { color, width: Math.max(0.75, idx * 0.75), opacity: 1, dashPattern: 'solid' };
+    }
+  }
+
+  return result;
 }
 
 /**
@@ -260,14 +432,18 @@ function parseCornerRadius(prstGeom: ParsedElement | null): number | undefined {
 }
 
 /**
- * Parse text body
+ * Parse text body, applying inherited default text style for placeholders.
  */
-function parseTxBody(txBody: ParsedElement, context: ConversionContext): PPTXParagraph[] {
+function parseTxBody(
+  txBody: ParsedElement,
+  context: ConversionContext,
+  defaultTextStyle?: TextStyleDef,
+): PPTXParagraph[] {
   const paragraphs: PPTXParagraph[] = [];
   const pElements = getChildrenByLocalName(txBody, 'p');
 
   for (const pElement of pElements) {
-    const paragraph = parseParagraph(pElement, context);
+    const paragraph = parseParagraph(pElement, context, defaultTextStyle);
     if (paragraph.runs.length > 0 || paragraphs.length === 0) {
       paragraphs.push(paragraph);
     }
@@ -277,12 +453,15 @@ function parseTxBody(txBody: ParsedElement, context: ConversionContext): PPTXPar
 }
 
 /**
- * Parse a paragraph
+ * Parse a paragraph, applying inherited default text style for placeholders.
  */
-function parseParagraph(pElement: ParsedElement, context: ConversionContext): PPTXParagraph {
+function parseParagraph(
+  pElement: ParsedElement,
+  context: ConversionContext,
+  defaultTextStyle?: TextStyleDef,
+): PPTXParagraph {
   const runs: PPTXTextRun[] = [];
 
-  // Get paragraph properties
   const pPr = getChildByLocalName(pElement, 'pPr');
   let alignment: 'left' | 'center' | 'right' | 'justify' = 'left';
   let bulletType: 'none' | 'bullet' | 'number' = 'none';
@@ -296,7 +475,6 @@ function parseParagraph(pElement: ParsedElement, context: ConversionContext): PP
 
     indentLevel = getAttributeAsNumber(pPr, 'lvl', 0);
 
-    // Check for bullets
     const buNone = getChildByLocalName(pPr, 'buNone');
     const buChar = getChildByLocalName(pPr, 'buChar');
     const buAutoNum = getChildByLocalName(pPr, 'buAutoNum');
@@ -305,33 +483,24 @@ function parseParagraph(pElement: ParsedElement, context: ConversionContext): PP
       bulletType = 'bullet';
     } else if (buAutoNum) {
       bulletType = 'number';
-    } else if (!buNone) {
-      // Check default bullet
-      const defRPr = getChildByLocalName(pPr, 'defRPr');
-      if (defRPr) {
-        // Has default run properties, might have bullet
-      }
     }
   }
 
-  // Parse text runs using getChildren to iterate through children
   const children = getChildren(pElement);
   for (const { name, element } of children) {
     const localName = name.includes(':') ? name.split(':')[1] : name;
     
     if (localName === 'r') {
-      const run = parseTextRun(element, context);
+      const run = parseTextRun(element, context, defaultTextStyle);
       if (run) {
         runs.push(run);
       }
     } else if (localName === 'br') {
-      // Line break - add newline to previous run or create empty run
       if (runs.length > 0) {
         runs[runs.length - 1].text += '\n';
       }
     } else if (localName === 'fld') {
-      // Field (like page number) - parse as text run
-      const run = parseTextRun(element, context);
+      const run = parseTextRun(element, context, defaultTextStyle);
       if (run) {
         runs.push(run);
       }
@@ -347,32 +516,29 @@ function parseParagraph(pElement: ParsedElement, context: ConversionContext): PP
 }
 
 /**
- * Parse a text run - IMPROVED VERSION
+ * Parse a text run with optional inherited style from layout/master.
  */
-function parseTextRun(rElement: ParsedElement, context: ConversionContext): PPTXTextRun | null {
-  // Get text content - try multiple approaches
+function parseTextRun(
+  rElement: ParsedElement,
+  context: ConversionContext,
+  defaultTextStyle?: TextStyleDef,
+): PPTXTextRun | null {
   let text = '';
   
-  // Approach 1: Standard <a:t> element
   const tElement = getChildByLocalName(rElement, 't');
   if (tElement) {
     text = getTextContent(tElement);
   }
   
-  // Approach 2: Direct #text content on the element (some parsers store it here)
   if (!text && rElement['#text'] !== undefined) {
     text = String(rElement['#text']);
   }
-  
-  // Approach 3: Check for t as direct property (fast-xml-parser might do this)
   if (!text && typeof rElement['t'] === 'string') {
     text = rElement['t'];
   }
   if (!text && typeof rElement['t'] === 'number') {
     text = String(rElement['t']);
   }
-  
-  // If still no text and the entire element is just a string or number
   if (!text && typeof rElement === 'string') {
     text = rElement;
   }
@@ -380,10 +546,8 @@ function parseTextRun(rElement: ParsedElement, context: ConversionContext): PPTX
     text = String(rElement);
   }
   
-  // Return null only if truly no text (preserve spaces)
   if (text === '') return null;
 
-  // Get run properties
   const rPr = getChildByLocalName(rElement, 'rPr');
 
   let fontFamily: string | undefined;
@@ -394,60 +558,55 @@ function parseTextRun(rElement: ParsedElement, context: ConversionContext): PPTX
   let color: string | undefined;
 
   if (rPr) {
-    // Font size (in hundredths of a point)
     const sz = getAttributeAsNumber(rPr, 'sz', 0);
     if (sz > 0) {
       fontSize = sz / 100;
     }
 
-    // Bold
     const b = getAttribute(rPr, 'b');
     if (b === '1' || b === 'true') {
       fontWeight = 'bold';
     }
 
-    // Italic
     const i = getAttribute(rPr, 'i');
     if (i === '1' || i === 'true') {
       fontStyle = 'italic';
     }
 
-    // Underline
     const u = getAttribute(rPr, 'u');
     if (u && u !== 'none') {
       textDecoration = 'underline';
     }
 
-    // Strikethrough
     const strike = getAttribute(rPr, 'strike');
     if (strike && strike !== 'noStrike') {
       textDecoration = 'strikethrough';
     }
 
-    // Font family - check multiple sources
     const latin = getChildByLocalName(rPr, 'latin');
     if (latin) {
-      fontFamily = getAttribute(latin, 'typeface') || undefined;
+      fontFamily = resolveThemeFont(getAttribute(latin, 'typeface'), context.theme?.fonts);
     }
-    // Also check for ea (East Asian) and cs (Complex Script) fonts
     if (!fontFamily) {
       const ea = getChildByLocalName(rPr, 'ea');
       if (ea) {
-        fontFamily = getAttribute(ea, 'typeface') || undefined;
+        fontFamily = resolveThemeFont(getAttribute(ea, 'typeface'), context.theme?.fonts);
       }
     }
 
-    // Color - check solidFill
     const solidFill = getChildByLocalName(rPr, 'solidFill');
     if (solidFill) {
       color = parseColor(solidFill, context.theme?.colors);
     }
-    
-    // If no explicit color, check for inherited color from theme
-    if (!color) {
-      // Default text color is typically black (dk1/tx1)
-      // We'll let the converter handle the default
-    }
+  }
+
+  // Apply inherited defaults from layout/master for properties not set on the run
+  if (defaultTextStyle) {
+    if (!fontSize && defaultTextStyle.fontSize) fontSize = defaultTextStyle.fontSize;
+    if (fontWeight === 'normal' && defaultTextStyle.fontWeight) fontWeight = defaultTextStyle.fontWeight;
+    if (fontStyle === 'normal' && defaultTextStyle.fontStyle) fontStyle = defaultTextStyle.fontStyle;
+    if (!fontFamily && defaultTextStyle.fontFamily) fontFamily = defaultTextStyle.fontFamily;
+    if (!color && defaultTextStyle.color) color = defaultTextStyle.color;
   }
 
   return {
@@ -671,14 +830,18 @@ function parseTableCell(tcElement: ParsedElement, context: ConversionContext): P
     }
   }
 
-  // Get span info
+  // Get span / merge info
   const rowSpan = getAttributeAsNumber(tcElement, 'rowSpan', 1);
   const gridSpan = getAttributeAsNumber(tcElement, 'gridSpan', 1);
+  const hMerge = getAttribute(tcElement, 'hMerge') === '1' || getAttribute(tcElement, 'hMerge') === 'true';
+  const vMerge = getAttribute(tcElement, 'vMerge') === '1' || getAttribute(tcElement, 'vMerge') === 'true';
 
   return {
     content,
     rowSpan: rowSpan > 1 ? rowSpan : undefined,
     colSpan: gridSpan > 1 ? gridSpan : undefined,
+    hMerge: hMerge || undefined,
+    vMerge: vMerge || undefined,
     backgroundColor,
     verticalAlign,
   };
@@ -710,7 +873,7 @@ function parseGroup(
   // Parse children
   const children: PPTXElement[] = [];
   const childElements = getChildren(grpElement);
-  
+
   for (const { name: childName, element } of childElements) {
     const localName = childName.includes(':') ? childName.split(':')[1] : childName;
     // Skip property elements
@@ -723,12 +886,75 @@ function parseGroup(
     }
   }
 
+  // Map child coordinate space (chOff/chExt) into the group's parent space.
+  // Children are parsed in the group's CHILD coordinate system; PowerPoint maps
+  // a child point P to parent space as: off + (P - chOff) * (ext / chExt).
+  const affine = computeGroupAffine(xfrm, position);
+  for (const child of children) {
+    applyAffineToElement(child, affine);
+  }
+
   return {
     type: 'group',
     ...position,
     name,
     children,
   };
+}
+
+interface GroupAffine {
+  ox: number; oy: number; // parent-space origin (off, px)
+  cx: number; cy: number; // child-space origin (chOff, px)
+  sx: number; sy: number; // scale (ext / chExt)
+}
+
+/** Build the child-space → parent-space affine for a group's xfrm. */
+function computeGroupAffine(
+  xfrm: ParsedElement,
+  position: { x: number; y: number; width: number; height: number },
+): GroupAffine {
+  const chOff = getChildByLocalName(xfrm, 'chOff');
+  const chExt = getChildByLocalName(xfrm, 'chExt');
+  const cx = chOff ? emuToPixels(getAttributeAsNumber(chOff, 'x')) : 0;
+  const cy = chOff ? emuToPixels(getAttributeAsNumber(chOff, 'y')) : 0;
+  const chW = chExt ? emuToPixels(getAttributeAsNumber(chExt, 'cx')) : 0;
+  const chH = chExt ? emuToPixels(getAttributeAsNumber(chExt, 'cy')) : 0;
+  const sx = chW > 0 ? position.width / chW : 1;
+  const sy = chH > 0 ? position.height / chH : 1;
+  return { ox: position.x, oy: position.y, cx, cy, sx, sy };
+}
+
+/** Apply a group affine to an element (and its descendants) in place. */
+function applyAffineToElement(el: PPTXElement, a: GroupAffine): void {
+  const e = el as any;
+  e.x = a.ox + (e.x - a.cx) * a.sx;
+  e.y = a.oy + (e.y - a.cy) * a.sy;
+  e.width = e.width * a.sx;
+  e.height = e.height * a.sy;
+
+  // Scale text and stroke metrics with the group so they stay proportional.
+  const fontScale = Math.sqrt(Math.abs(a.sx * a.sy)) || 1;
+  if (Math.abs(fontScale - 1) > 0.001) {
+    scaleTextFontSizes(e.paragraphs, fontScale);
+    scaleTextFontSizes(e.text, fontScale);
+    if (e.stroke && typeof e.stroke.width === 'number') e.stroke.width *= fontScale;
+    if (typeof e.cornerRadius === 'number') e.cornerRadius *= fontScale;
+  }
+
+  // Recurse: descendants are expressed in this same child space and already had
+  // their own (inner) group transform applied, so the outer affine composes.
+  if (Array.isArray(e.children)) {
+    for (const child of e.children) applyAffineToElement(child, a);
+  }
+}
+
+function scaleTextFontSizes(paragraphs: PPTXParagraph[] | undefined, scale: number): void {
+  if (!Array.isArray(paragraphs)) return;
+  for (const p of paragraphs) {
+    for (const run of p.runs) {
+      if (typeof run.fontSize === 'number') run.fontSize *= scale;
+    }
+  }
 }
 
 /**

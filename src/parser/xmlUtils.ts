@@ -692,18 +692,47 @@ function presetColorToHex(colorName: string): string {
 }
 
 /**
+ * Resolve a typeface string against the theme font scheme. Typefaces like
+ * "+mj-lt" / "+mn-lt" / "+mj-ea" / "+mn-ea" reference the theme's major/minor
+ * latin/East-Asian fonts. Concrete typefaces are returned as-is.
+ */
+export function resolveThemeFont(
+  typeface: string | null | undefined,
+  fonts?: { majorFont?: string; minorFont?: string; majorFontEA?: string; minorFontEA?: string },
+): string | undefined {
+  if (!typeface) return undefined;
+  if (!typeface.startsWith('+')) return typeface;
+  if (!fonts) return undefined;
+  switch (typeface) {
+    case '+mj-lt': return fonts.majorFont || fonts.majorFontEA;
+    case '+mn-lt': return fonts.minorFont || fonts.minorFontEA;
+    case '+mj-ea': return fonts.majorFontEA || fonts.majorFont;
+    case '+mn-ea': return fonts.minorFontEA || fonts.minorFont;
+    default: return undefined;
+  }
+}
+
+/**
  * Parse line/border properties
  */
 export function parseLineProperties(lnElement: ParsedElement | null, themeColors?: Map<string, string>): { color: string; width: number } | undefined {
   if (!lnElement) return undefined;
-  
+
+  // An explicit <a:noFill/> on the line means no stroke. Empty self-closing
+  // elements parse to '' (falsy), so test for presence with !== null.
+  if (getChildByLocalName(lnElement, 'noFill') !== null) return undefined;
+
+  // Only treat as a stroke if there's an actual color/fill defined. Otherwise the
+  // shape has no border (returning a default black stroke creates phantom borders).
+  const solidFill = getChildByLocalName(lnElement, 'solidFill');
+  const gradFill = getChildByLocalName(lnElement, 'gradFill');
+  if (solidFill === null && gradFill === null) return undefined;
+
   const width = getAttributeAsNumber(lnElement, 'w', 12700); // Default 1pt in EMU
   const widthPx = width / 12700; // Convert from EMU to points/pixels
-  
-  // Get color from solidFill
-  const solidFill = getChildByLocalName(lnElement, 'solidFill');
+
   const color = parseColor(solidFill, themeColors) || '#000000';
-  
+
   return { color, width: widthPx };
 }
 
@@ -711,14 +740,15 @@ export function parseLineProperties(lnElement: ParsedElement | null, themeColors
  * Parse fill properties
  */
 export function parseFillProperties(element: ParsedElement, themeColors?: Map<string, string>): { type: 'solid' | 'gradient' | 'none'; color?: string; opacity?: number } | undefined {
-  // Check for noFill
-  if (getChildByLocalName(element, 'noFill')) {
+  // Check for noFill. Empty self-closing elements parse to '' (falsy), so test
+  // for presence with !== null rather than truthiness.
+  if (getChildByLocalName(element, 'noFill') !== null) {
     return { type: 'none' };
   }
-  
+
   // Check for solidFill
   const solidFill = getChildByLocalName(element, 'solidFill');
-  if (solidFill) {
+  if (solidFill !== null) {
     const color = parseColor(solidFill, themeColors);
     return { type: 'solid', color, opacity: 1 };
   }

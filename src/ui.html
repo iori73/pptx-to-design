@@ -9,8 +9,9 @@
       --bg-accent: #0f3460;
       --text-primary: #eaeaea;
       --text-secondary: #a0a0a0;
-      --accent: #e94560;
-      --accent-hover: #ff6b6b;
+      --accent: #ED6C47;
+      --accent-hover: #FF8F6B;
+      --error: #e94560;
       --success: #00d9a5;
       --border: #2a2a4a;
     }
@@ -21,12 +22,38 @@
       box-sizing: border-box;
     }
     
+    html {
+      height: 100%;
+      overflow-y: scroll;
+    }
+    
     body {
       font-family: 'SF Pro Display', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
       background: linear-gradient(145deg, var(--bg-primary) 0%, var(--bg-secondary) 100%);
       color: var(--text-primary);
-      min-height: 100vh;
+      min-height: 100%;
       padding: 24px;
+      padding-bottom: 40px;
+    }
+    
+    /* Force scrollbar to always be visible */
+    ::-webkit-scrollbar {
+      width: 10px;
+      background: var(--bg-secondary);
+    }
+    
+    ::-webkit-scrollbar-track {
+      background: var(--bg-secondary);
+    }
+    
+    ::-webkit-scrollbar-thumb {
+      background: var(--text-secondary);
+      border-radius: 5px;
+      border: 2px solid var(--bg-secondary);
+    }
+    
+    ::-webkit-scrollbar-thumb:hover {
+      background: var(--text-primary);
     }
     
     .container {
@@ -79,7 +106,7 @@
     .drop-zone:hover,
     .drop-zone.drag-over {
       border-color: var(--accent);
-      background: rgba(233, 69, 96, 0.05);
+      background: rgba(237, 108, 71, 0.05);
     }
     
     .drop-zone:hover::before,
@@ -160,7 +187,7 @@
       width: 100%;
       margin-top: 24px;
       padding: 14px 24px;
-      background: linear-gradient(135deg, var(--accent) 0%, #d63851 100%);
+      background: linear-gradient(135deg, #C43E1C 0%, #ED6C47 60%, #FF8F6B 100%);
       border: none;
       border-radius: 12px;
       color: white;
@@ -179,7 +206,7 @@
     
     .import-btn:hover:not(:disabled) {
       transform: translateY(-2px);
-      box-shadow: 0 8px 24px rgba(233, 69, 96, 0.4);
+      box-shadow: 0 8px 24px rgba(237, 108, 71, 0.45);
     }
     
     .import-btn:active:not(:disabled) {
@@ -209,7 +236,7 @@
     
     .progress-fill {
       height: 100%;
-      background: linear-gradient(90deg, var(--accent) 0%, var(--success) 100%);
+      background: linear-gradient(90deg, #C43E1C 0%, #ED6C47 50%, #FF8F6B 100%);
       border-radius: 3px;
       transition: width 0.3s ease;
       width: 0%;
@@ -243,7 +270,7 @@
     .status.error {
       background: rgba(233, 69, 96, 0.1);
       border: 1px solid rgba(233, 69, 96, 0.3);
-      color: var(--accent);
+      color: var(--error);
     }
     
     .options {
@@ -328,8 +355,8 @@
     <div class="drop-zone" id="dropZone">
       <div class="drop-zone-icon">
         <svg viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg">
-          <rect x="8" y="8" width="48" height="48" rx="8" stroke="#e94560" stroke-width="2" fill="none"/>
-          <path d="M32 20V44M20 32H44" stroke="#e94560" stroke-width="2" stroke-linecap="round"/>
+          <rect x="8" y="8" width="48" height="48" rx="8" stroke="#ED6C47" stroke-width="2" fill="none"/>
+          <path d="M32 20V44M20 32H44" stroke="#ED6C47" stroke-width="2" stroke-linecap="round"/>
         </svg>
       </div>
       <div class="drop-zone-text">Drop your .pptx file here</div>

@@ -30,6 +30,8 @@ export interface PPTXBaseElement {
   width: number;
   height: number;
   rotation?: number;
+  flipH?: boolean;
+  flipV?: boolean;
   name?: string;
 }
 
@@ -124,6 +126,10 @@ export interface PPTXTableCell {
   content: PPTXParagraph[];
   rowSpan?: number;
   colSpan?: number;
+  /** Covered by a horizontal merge (hMerge) — occupies a grid column but renders nothing. */
+  hMerge?: boolean;
+  /** Covered by a vertical merge (vMerge) — occupies a grid column but renders nothing. */
+  vMerge?: boolean;
   backgroundColor?: string;
   borderTop?: PPTXStroke;
   borderRight?: PPTXStroke;
@@ -153,6 +159,8 @@ export interface ConversionContext {
   theme?: PPTXTheme;
   mediaFiles: Map<string, Uint8Array>;
   relationships: Map<string, string>;
+  layout?: SlideLayoutInfo;
+  master?: SlideMasterInfo;
 }
 
 export interface PPTXTheme {
@@ -161,7 +169,52 @@ export interface PPTXTheme {
   fonts: {
     majorFont?: string;
     minorFont?: string;
+    majorFontEA?: string;
+    minorFontEA?: string;
   };
+}
+
+// Default text style definition (inherited from layout/master)
+export interface TextStyleDef {
+  fontSize?: number;
+  fontWeight?: 'normal' | 'bold';
+  fontStyle?: 'normal' | 'italic';
+  fontFamily?: string;
+  color?: string;
+}
+
+// Placeholder definition from slide layout
+export interface PlaceholderDef {
+  type?: string;   // "title", "body", "sldNum", etc.
+  idx?: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  defaultTextStyle?: TextStyleDef;
+}
+
+// Slide layout information
+export interface SlideLayoutInfo {
+  name: string;
+  background?: PPTXBackground;
+  elements: PPTXElement[];
+  placeholders: PlaceholderDef[];
+  relationships: Map<string, string>;
+  mediaFiles: Map<string, Uint8Array>;
+}
+
+// Master text styles (titleStyle, bodyStyle)
+export interface MasterTextStyles {
+  titleStyle?: TextStyleDef[];
+  bodyStyle?: TextStyleDef[];
+}
+
+// Slide master information
+export interface SlideMasterInfo {
+  background?: PPTXBackground;
+  textStyles: MasterTextStyles;
+  colors: Map<string, string>;
 }
 
 // EMU to pixel conversion constants

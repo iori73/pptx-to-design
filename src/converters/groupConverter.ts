@@ -12,54 +12,32 @@ export async function convertGroupElement(
   element: PPTXGroupElement,
   parent: FrameNode | GroupNode,
   progressCallback?: (message: string) => void
-): Promise<GroupNode | FrameNode> {
-  // Create a temporary frame to hold children
-  const tempFrame = figma.createFrame();
-  tempFrame.name = element.name || 'Group';
-  tempFrame.x = element.x;
-  tempFrame.y = element.y;
-  tempFrame.resize(element.width, element.height);
-  tempFrame.fills = [];
-  tempFrame.clipsContent = false;
-
-  // Convert all children
+): Promise<GroupNode | FrameNode | null> {
+  // Children already carry absolute slide coordinates (the parser maps group
+  // child-coordinate space chOff/chExt → parent space). Convert them directly
+  // into the parent, then group — Figma's group fits its own bounding box, so we
+  // must NOT reassign group.x/y afterwards (that was the offset bug).
   const children: SceneNode[] = [];
   for (const child of element.children) {
-    const childNode = await convertElement(child, tempFrame, progressCallback);
+    const childNode = await convertElement(child, parent, progressCallback);
     if (childNode) {
       children.push(childNode);
     }
   }
 
-  // If we have children, create a group
-  if (children.length > 0) {
-    // Move children to parent first
-    for (const child of children) {
-      parent.appendChild(child);
-    }
-    
-    // Create group from children
-    const group = figma.group(children, parent);
-    group.name = element.name || 'Group';
-    
-    // Apply position
-    group.x = element.x;
-    group.y = element.y;
-    
-    // Apply rotation if present
-    if (element.rotation) {
-      group.rotation = -element.rotation;
-    }
-    
-    // Remove the temporary frame
-    tempFrame.remove();
-    
-    return group;
+  if (children.length === 0) {
+    return null;
   }
 
-  // No children, return empty frame
-  parent.appendChild(tempFrame);
-  return tempFrame;
+  const group = figma.group(children, parent);
+  group.name = element.name || 'Group';
+
+  // Group rotation rotates all children about the group center (matches PPTX).
+  if (element.rotation) {
+    group.rotation = -element.rotation;
+  }
+
+  return group;
 }
 
 /**

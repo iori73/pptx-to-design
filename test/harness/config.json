@@ -1,0 +1,6 @@
+{
+  "scale": 2,
+  "soffice": "/Applications/LibreOffice.app/Contents/MacOS/soffice",
+  "maxRMSE": 0.05,
+  "maxDiffFraction": 0.02
+}
