@@ -36,6 +36,7 @@ import {
   resolveThemeFont,
 } from './xmlUtils';
 import { parseBackground } from './layoutParser';
+import { parseChart } from './chartParser';
 
 /**
  * Parse a slide XML content.
@@ -739,7 +740,16 @@ function parseGraphicFrame(
   // Check for chart
   const chart = getElementByLocalName(frameElement, 'chart');
   if (chart) {
-    // Charts are complex, return as placeholder for now
+    const rId = getAttribute(chart, 'id', 'r');
+    const chartXml = rId ? context.chartFiles?.get(context.relationships.get(rId) ?? '') : undefined;
+    if (chartXml) {
+      // Pull the frame name for the chart element.
+      const nvGraphicFramePr = getChildByLocalName(frameElement, 'nvGraphicFramePr');
+      const cNvPr = nvGraphicFramePr ? getChildByLocalName(nvGraphicFramePr, 'cNvPr') : null;
+      const name = cNvPr ? getAttribute(cNvPr, 'name') || undefined : undefined;
+      return parseChart(chartXml, position, context, name);
+    }
+    // No resolvable chart data — fall back to a simple placeholder.
     return {
       type: 'shape',
       ...position,

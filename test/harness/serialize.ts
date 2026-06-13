@@ -43,6 +43,7 @@ export interface SceneNode {
   pointCount?: number;
   innerRadius?: number;
   arcData?: any;
+  vectorPaths?: Array<{ windingRule: string; data: string }>;
   // text
   characters?: string;
   textAlignHorizontal?: string;
@@ -129,6 +130,7 @@ export function serializeNode(node: MockNode): SceneNode {
   if (node.type === 'POLYGON') out.pointCount = (node as any).pointCount;
   if (node.type === 'STAR') { out.pointCount = (node as any).pointCount; out.innerRadius = (node as any).innerRadius; }
   if (node.type === 'ELLIPSE') out.arcData = (node as any).arcData;
+  if (node.type === 'VECTOR') out.vectorPaths = (node as any).vectorPaths;
   if (isText) {
     out.characters = t.characters;
     out.textAlignHorizontal = t.textAlignHorizontal;

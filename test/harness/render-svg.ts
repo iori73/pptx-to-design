@@ -144,8 +144,19 @@ function renderNode(node: SceneNode, defs: string[], scale: number): string {
     const op = (node.opacity ?? 1) * fill.extraOpacity;
     const opAttr = op < 1 ? ` fill-opacity="${op}"` : '';
 
-    if (node.type === 'ELLIPSE') {
-      parts.push(`<ellipse cx="${x + w / 2}" cy="${y + h / 2}" rx="${w / 2}" ry="${h / 2}" fill="${fill.attr}"${opAttr}${strokeAttr}${dash}${transform}/>`);
+    if (node.type === 'VECTOR') {
+      const d = ((node as any).vectorPaths || []).map((p: any) => p.data).join(' ');
+      const fillAttr = node.fills.length ? fill.attr : 'none';
+      // Vector path coords are node-local; node origin sits at (x, y).
+      parts.push(`<path d="${d}" fill="${fillAttr}"${opAttr}${strokeAttr}${dash} transform="translate(${x} ${y}) scale(${scale})"/>`);
+    } else if (node.type === 'ELLIPSE') {
+      const arc = (node as any).arcData;
+      const full = !arc || (Math.abs((arc.endingAngle - arc.startingAngle)) >= Math.PI * 2 - 0.001 && (arc.innerRadius ?? 0) === 0);
+      if (full) {
+        parts.push(`<ellipse cx="${x + w / 2}" cy="${y + h / 2}" rx="${w / 2}" ry="${h / 2}" fill="${fill.attr}"${opAttr}${strokeAttr}${dash}${transform}/>`);
+      } else {
+        parts.push(`<path d="${arcPath(x + w / 2, y + h / 2, w / 2, h / 2, arc.startingAngle, arc.endingAngle, arc.innerRadius ?? 0)}" fill="${fill.attr}"${opAttr}${strokeAttr}${dash}${transform}/>`);
+      }
     } else if (node.type === 'POLYGON') {
       parts.push(`<polygon points="${polygonPoints(x + w / 2, y + h / 2, w, h, node.pointCount || 3)}" fill="${fill.attr}"${opAttr}${strokeAttr}${dash}${transform}/>`);
     } else if (node.type === 'STAR') {
@@ -162,6 +173,28 @@ function renderNode(node: SceneNode, defs: string[], scale: number): string {
 
   for (const child of node.children) parts.push(renderNode(child, defs, scale));
   return parts.join('\n');
+}
+
+/** Build an SVG path for a (possibly doughnut) pie slice. Angles in radians. */
+function arcPath(cx: number, cy: number, rx: number, ry: number, a0: number, a1: number, innerRatio: number): string {
+  const large = (a1 - a0) % (Math.PI * 2) > Math.PI ? 1 : 0;
+  const ox = (a: number, r: number) => cx + Math.cos(a) * rx * r;
+  const oy = (a: number, r: number) => cy + Math.sin(a) * ry * r;
+  if (innerRatio > 0) {
+    return [
+      `M ${ox(a0, 1)} ${oy(a0, 1)}`,
+      `A ${rx} ${ry} 0 ${large} 1 ${ox(a1, 1)} ${oy(a1, 1)}`,
+      `L ${ox(a1, innerRatio)} ${oy(a1, innerRatio)}`,
+      `A ${rx * innerRatio} ${ry * innerRatio} 0 ${large} 0 ${ox(a0, innerRatio)} ${oy(a0, innerRatio)}`,
+      'Z',
+    ].join(' ');
+  }
+  return [
+    `M ${cx} ${cy}`,
+    `L ${ox(a0, 1)} ${oy(a0, 1)}`,
+    `A ${rx} ${ry} 0 ${large} 1 ${ox(a1, 1)} ${oy(a1, 1)}`,
+    'Z',
+  ].join(' ');
 }
 
 function renderText(node: SceneNode, scale: number): string {

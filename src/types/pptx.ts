@@ -139,11 +139,34 @@ export interface PPTXTableCell {
   verticalAlign?: 'top' | 'middle' | 'bottom';
 }
 
+export interface PPTXChartSeries {
+  /** Series display name (legend label). */
+  name?: string;
+  /** Resolved series color (hex). Falls back to a palette color when absent. */
+  color?: string;
+  /** Numeric values, one per category. */
+  values: number[];
+}
+
 export interface PPTXChartElement extends PPTXBaseElement {
   type: 'chart';
-  chartType: 'bar' | 'line' | 'pie' | 'area' | 'scatter' | 'other';
+  /**
+   * 'column'/'bar'/'line'/'pie'/'doughnut'/'area' are rendered natively.
+   * 'unsupported' falls back to a labelled placeholder box.
+   */
+  chartType: 'column' | 'bar' | 'line' | 'pie' | 'doughnut' | 'area' | 'unsupported';
   title?: string;
-  // Chart data is complex, we'll render as image for now
+  /** Category (x-axis / slice) labels. */
+  categories: string[];
+  /** One entry per data series. Pie/doughnut use series[0]. */
+  series: PPTXChartSeries[];
+  /** True for stacked / percentStacked groupings. */
+  stacked?: boolean;
+  /** Doughnut hole size as a percentage (0-100). */
+  holeSize?: number;
+  /** For unsupported charts, a human label (e.g. "Scatter", "Funnel"). */
+  unsupportedLabel?: string;
+  /** Legacy fallback path: render a pre-rendered image if present. */
   imageData?: Uint8Array;
 }
 
@@ -159,6 +182,8 @@ export interface ConversionContext {
   theme?: PPTXTheme;
   mediaFiles: Map<string, Uint8Array>;
   relationships: Map<string, string>;
+  /** Chart part XML strings, keyed by slide-relative path (e.g. "../charts/chart1.xml"). */
+  chartFiles?: Map<string, string>;
   layout?: SlideLayoutInfo;
   master?: SlideMasterInfo;
 }

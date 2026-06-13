@@ -124,6 +124,12 @@ class StarNode extends MockNode {
 class LineNode extends MockNode {
   type = 'LINE';
 }
+class VectorNode extends MockNode {
+  type = 'VECTOR';
+  vectorPaths: Array<{ windingRule: string; data: string }> = [];
+  strokeCap = 'NONE';
+  strokeJoin = 'MITER';
+}
 class GroupNode extends MockNode {
   type = 'GROUP';
 }
@@ -234,6 +240,7 @@ export const figma = {
   createPolygon: () => track(new PolygonNode()),
   createStar: () => track(new StarNode()),
   createLine: () => track(new LineNode()),
+  createVector: () => track(new VectorNode()),
   createText: () => track(new TextNode()),
 
   createImage: (bytes: Uint8Array) => {

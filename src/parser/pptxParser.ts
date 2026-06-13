@@ -55,6 +55,9 @@ export async function parsePPTX(fileData: ArrayBuffer): Promise<PPTXParseResult>
   // Load all media files (shared across slides, layouts, masters)
   const mediaFiles = await loadMediaFiles(zip);
 
+  // Load all chart part XMLs (shared lookup by normalized path)
+  const chartFiles = await loadChartFiles(zip);
+
   // Parse all slide masters
   const masterCache = new Map<string, SlideMasterInfo>();
   for (const [, target] of presRelationships) {
@@ -103,6 +106,7 @@ export async function parsePPTX(fileData: ArrayBuffer): Promise<PPTXParseResult>
       theme,
       mediaFiles,
       relationships: slideRelationships,
+      chartFiles,
       layout,
       master,
     };
@@ -117,6 +121,25 @@ export async function parsePPTX(fileData: ArrayBuffer): Promise<PPTXParseResult>
     slideHeight,
     theme,
   };
+}
+
+/**
+ * Load all chart part XMLs (chartN.xml and chartExN.xml) into a map keyed by
+ * their normalized ppt-relative path, so the synchronous slide parser can
+ * resolve a chart reference (r:id → relationship path) without async zip reads.
+ */
+async function loadChartFiles(zip: JSZip): Promise<Map<string, string>> {
+  const chartFiles = new Map<string, string>();
+  const chartPaths = Object.keys(zip.files).filter(
+    (p) => /ppt\/charts\/chart(Ex)?\d+\.xml$/.test(p)
+  );
+  for (const p of chartPaths) {
+    const xml = await zip.file(p)?.async('string');
+    // Key by the slide-relative path so it matches a chart relationship target
+    // directly (e.g. "../charts/chart1.xml"), mirroring loadMediaFiles.
+    if (xml) chartFiles.set(`../charts/${p.split('/').pop()}`, xml);
+  }
+  return chartFiles;
 }
 
 /**
