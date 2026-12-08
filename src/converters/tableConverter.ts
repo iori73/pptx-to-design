@@ -1,5 +1,5 @@
 import { PPTXTableElement, PPTXTableRow, PPTXTableCell, PPTXParagraph } from '../types/pptx';
-import { paragraphsToPlainText, getFirstTextStyle } from './textConverter';
+import { paragraphsToPlainText, createStyledTextNode } from './textConverter';
 
 // Default text color (black)
 const DEFAULT_TEXT_COLOR = '#000000';
@@ -32,21 +32,29 @@ export async function convertTableElement(
   for (let rowIndex = 0; rowIndex < element.rows.length; rowIndex++) {
     const row = element.rows[rowIndex];
     const rowHeight = row.height || element.height / element.rows.length;
-    let currentX = 0;
+    let colIndex = 0; // grid-column pointer (advances by 1 per cell slot)
 
-    for (let colIndex = 0; colIndex < row.cells.length; colIndex++) {
-      const cell = row.cells[colIndex];
-      const cellWidth = getCellWidth(columnWidths, colIndex, cell.colSpan || 1);
+    for (let cellIndex = 0; cellIndex < row.cells.length; cellIndex++) {
+      const cell = row.cells[cellIndex];
+      const span = cell.colSpan || 1;
+
+      // Cells covered by a horizontal/vertical merge occupy a grid column but
+      // render nothing — the originating spanning cell already covers them.
+      if (cell.hMerge || cell.vMerge) {
+        colIndex += 1;
+        continue;
+      }
+
+      const currentX = sumWidths(columnWidths, 0, colIndex);
+      const cellWidth = getCellWidth(columnWidths, colIndex, span);
       const cellHeight = getCellHeight(element.rows, rowIndex, rowHeight, cell.rowSpan || 1);
 
-      // Create cell frame
       const cellFrame = await createCellFrame(cell, cellWidth, cellHeight);
       cellFrame.x = currentX;
       cellFrame.y = currentY;
-
       tableFrame.appendChild(cellFrame);
 
-      currentX += cellWidth;
+      colIndex += span;
     }
 
     currentY += rowHeight;
@@ -98,55 +106,17 @@ async function createCellFrame(
   if (cell.content && cell.content.length > 0) {
     const text = paragraphsToPlainText(cell.content);
     if (text.trim()) {
-      const textNode = figma.createText();
-      textNode.name = 'Cell Text';
-
-      // Get text style from cell content
-      const textStyle = getFirstTextStyle(cell.content);
-
-      // Load font
-      const fontStyle = textStyle.fontWeight === 'bold' ? 'Bold' : 'Regular';
-      try {
-        await figma.loadFontAsync({ family: 'Inter', style: fontStyle });
-        if (textStyle.fontWeight === 'bold') {
-          textNode.fontName = { family: 'Inter', style: 'Bold' };
-        }
-      } catch {
-        await figma.loadFontAsync({ family: 'Inter', style: 'Regular' });
-      }
-      
-      textNode.characters = text;
-
-      // Apply font size
-      textNode.fontSize = textStyle.fontSize || DEFAULT_FONT_SIZE;
-      
-      // Apply text color - use default if not specified
-      const textColor = textStyle.color || DEFAULT_TEXT_COLOR;
-      textNode.fills = [{ type: 'SOLID', color: hexToRgb(textColor) }];
-
-      // Set text alignment
-      if (textStyle.alignment) {
-        textNode.textAlignHorizontal = mapAlignment(textStyle.alignment);
-      } else if (cell.content[0]?.alignment) {
-        textNode.textAlignHorizontal = mapAlignment(cell.content[0].alignment);
-      }
-
-      // Vertical alignment
-      textNode.textAlignVertical = mapVerticalAlign(cell.verticalAlign);
-
-      // Set size and position with padding
       const padding = cell.padding || { top: 4, right: 4, bottom: 4, left: 4 };
-      
-      // Ensure content dimensions are non-negative
-      const minContentSize = 1;
-      const contentWidth = Math.max(minContentSize, width - padding.left - padding.right);
-      const contentHeight = Math.max(minContentSize, height - padding.top - padding.bottom);
+      const contentWidth = Math.max(1, width - padding.left - padding.right);
+      const contentHeight = Math.max(1, height - padding.top - padding.bottom);
 
-      textNode.resize(contentWidth, contentHeight);
-      textNode.textAutoResize = 'HEIGHT';
+      const textNode = await createStyledTextNode(cell.content, contentWidth, contentHeight, {
+        name: 'Cell Text',
+        defaultColor: DEFAULT_TEXT_COLOR,
+        verticalAlign: mapVerticalAlign(cell.verticalAlign),
+      });
       textNode.x = padding.left;
       textNode.y = padding.top;
-
       cellFrame.appendChild(textNode);
     }
   }
@@ -172,6 +142,15 @@ function mapAlignment(alignment: 'left' | 'center' | 'right' | 'justify'): 'LEFT
 function calculateEvenColumnWidths(tableWidth: number, columnCount: number): number[] {
   const width = tableWidth / columnCount;
   return Array(columnCount).fill(width);
+}
+
+/**
+ * Sum column widths in [start, end).
+ */
+function sumWidths(columnWidths: number[], start: number, end: number): number {
+  let w = 0;
+  for (let i = start; i < end && i < columnWidths.length; i++) w += columnWidths[i];
+  return w;
 }
 
 /**
