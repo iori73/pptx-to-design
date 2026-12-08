@@ -41,7 +41,7 @@ async function main() {
     const slide = result.slides[i];
     const frame = await createSlideFrame(
       slide, result.slideWidth, result.slideHeight,
-      { separateFrames: false, preserveNames: true }, i
+      { separateFrames: false, preserveNames: true, organizeLayers: process.env.ORGANIZE === '1' }, i
     );
     const root = serializeNode(frame as any);
     const svg = renderSlideSVG(root, result.slideWidth, result.slideHeight, cfg.scale);

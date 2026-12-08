@@ -74,6 +74,20 @@ export async function convertShapeElement(
 }
 
 /**
+ * Give a Frame the same fill and corner radius a rectangle made from this
+ * shape would have (used by "Organize layers" containers). Strokes are not
+ * applied: Figma draws a frame's stroke above its children, so bordered
+ * containers keep the border on a separate background rectangle instead.
+ */
+export function styleFrameLikeRectangle(frame: FrameNode, element: PPTXShapeElement): void {
+  applyFill(frame, element.fill);
+  frame.strokes = [];
+  if (element.shapeType === 'roundRect' && element.cornerRadius) {
+    frame.cornerRadius = element.cornerRadius;
+  }
+}
+
+/**
  * Create a rectangle shape
  */
 function createRectangle(element: PPTXShapeElement): RectangleNode {

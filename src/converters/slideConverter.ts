@@ -1,9 +1,12 @@
 import { PPTXSlide } from '../types/pptx';
 import { convertSlideElements } from './groupConverter';
+import { organizeElements } from '../structure/organize';
 
 export interface ImportOptions {
   separateFrames: boolean;
   preserveNames: boolean;
+  /** Infer cards/containers as Frames and name layers from their text. */
+  organizeLayers?: boolean;
 }
 
 /**
@@ -59,7 +62,10 @@ export async function createSlideFrame(
   }
 
   // Convert all elements
-  await convertSlideElements(slide.elements, frame, () => {
+  const elements = options.organizeLayers
+    ? organizeElements(slide.elements, width, height)
+    : slide.elements;
+  await convertSlideElements(elements, frame, () => {
     // Optional: more granular progress updates
   });
 

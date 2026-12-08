@@ -15,6 +15,7 @@ const progressText = document.getElementById('progressText') as HTMLDivElement;
 const status = document.getElementById('status') as HTMLDivElement;
 const separateFrames = document.getElementById('separateFrames') as HTMLInputElement;
 const preserveNames = document.getElementById('preserveNames') as HTMLInputElement;
+const organizeLayers = document.getElementById('organizeLayers') as HTMLInputElement;
 
 // Drop zone events
 dropZone.addEventListener('click', () => fileInput.click());
@@ -106,6 +107,7 @@ importBtn.addEventListener('click', async () => {
           options: {
             separateFrames: separateFrames.checked,
             preserveNames: preserveNames.checked,
+            organizeLayers: organizeLayers.checked,
           },
         },
       }, '*');
@@ -150,6 +152,7 @@ importBtn.addEventListener('click', async () => {
           options: {
             separateFrames: separateFrames.checked,
             preserveNames: preserveNames.checked,
+            organizeLayers: organizeLayers.checked,
           },
         },
       }, '*');

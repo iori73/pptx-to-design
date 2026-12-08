@@ -1,6 +1,6 @@
-import { PPTXGroupElement, PPTXElement } from '../types/pptx';
-import { convertTextElement } from './textConverter';
-import { convertShapeElement } from './shapeConverter';
+import { PPTXGroupElement, PPTXElement, PPTXContainerElement } from '../types/pptx';
+import { convertTextElement, paragraphsToPlainText } from './textConverter';
+import { convertShapeElement, styleFrameLikeRectangle } from './shapeConverter';
 import { convertImageElement } from './imageConverter';
 import { convertTableElement } from './tableConverter';
 import { convertChartElement } from './chartConverter';
@@ -41,6 +41,58 @@ export async function convertGroupElement(
 }
 
 /**
+ * Convert an inferred container ("Organize layers") to a Frame that holds its
+ * children. Nothing moves: the frame sits exactly on the container shape, and
+ * each child is converted at its absolute slide position, then reparented with
+ * its offset corrected by the frame's position.
+ */
+export async function convertContainerElement(
+  element: PPTXContainerElement,
+  parent: FrameNode | GroupNode,
+  progressCallback?: (message: string) => void
+): Promise<FrameNode> {
+  const shape = element.frame;
+  const frame = figma.createFrame();
+  frame.name = element.name || 'Card';
+  frame.resize(Math.max(1, shape.width), Math.max(1, shape.height));
+  frame.clipsContent = false;
+  frame.fills = [];
+  frame.x = shape.x;
+  frame.y = shape.y;
+  parent.appendChild(frame);
+
+  const adopt = (node: SceneNode) => {
+    const cx = node.x;
+    const cy = node.y;
+    frame.appendChild(node);
+    node.x = cx - frame.x;
+    node.y = cy - frame.y;
+  };
+
+  // A plain filled box becomes the frame's own fill. A border (drawn above
+  // children if put on a frame) or text inside the box keeps the shape as a
+  // background layer instead, so the look is unchanged.
+  const hasText = !!shape.text && paragraphsToPlainText(shape.text).trim().length > 0;
+  const hasStroke = !!shape.stroke && shape.stroke.width > 0;
+  if (!hasText && !hasStroke) {
+    styleFrameLikeRectangle(frame, shape);
+  } else {
+    const background = await convertShapeElement(
+      hasText ? shape : { ...shape, name: 'Background' },
+      parent
+    );
+    adopt(background);
+  }
+
+  for (const child of element.children) {
+    const node = await convertElement(child, parent, progressCallback);
+    if (node) adopt(node);
+  }
+
+  return frame;
+}
+
+/**
  * Convert a single element (used for recursive group conversion)
  */
 export async function convertElement(
@@ -62,6 +114,8 @@ export async function convertElement(
         return await convertChartElement(element, parent);
       case 'group':
         return await convertGroupElement(element, parent, progressCallback);
+      case 'container':
+        return await convertContainerElement(element, parent, progressCallback);
       default:
         console.warn('Unknown element type:', (element as any).type);
         return null;

@@ -20,8 +20,9 @@ export type PPTXElement =
   | PPTXShapeElement 
   | PPTXImageElement 
   | PPTXTableElement 
-  | PPTXChartElement 
-  | PPTXGroupElement;
+  | PPTXChartElement
+  | PPTXGroupElement
+  | PPTXContainerElement;
 
 export interface PPTXBaseElement {
   type: string;
@@ -172,6 +173,18 @@ export interface PPTXChartElement extends PPTXBaseElement {
 
 export interface PPTXGroupElement extends PPTXBaseElement {
   type: 'group';
+  children: PPTXElement[];
+}
+
+/**
+ * Inferred (not from the PPTX): a rectangle that visually encloses other
+ * elements. Produced by `organizeElements` and converted to a Figma Frame whose
+ * look comes from `frame` and which holds `children` (absolute slide coords).
+ * x/y/width/height equal the frame shape's bounds.
+ */
+export interface PPTXContainerElement extends PPTXBaseElement {
+  type: 'container';
+  frame: PPTXShapeElement;
   children: PPTXElement[];
 }
 
