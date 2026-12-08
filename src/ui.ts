@@ -15,6 +15,7 @@ const progressText = document.getElementById('progressText') as HTMLDivElement;
 const status = document.getElementById('status') as HTMLDivElement;
 const separateFrames = document.getElementById('separateFrames') as HTMLInputElement;
 const preserveNames = document.getElementById('preserveNames') as HTMLInputElement;
+const organizeLayers = document.getElementById('organizeLayers') as HTMLInputElement;
 
 // Drop zone events
 dropZone.addEventListener('click', () => fileInput.click());
@@ -83,20 +84,79 @@ importBtn.addEventListener('click', async () => {
   
   try {
     const arrayBuffer = await selectedFile.arrayBuffer();
+    const uint8Array = new Uint8Array(arrayBuffer);
+    const totalSize = uint8Array.length;
     
-    updateProgress(10, 'Sending to plugin...');
+    // Use chunked transfer for large files (> 10MB)
+    const CHUNK_SIZE = 5 * 1024 * 1024; // 5MB chunks
     
-    // Send to plugin
-    parent.postMessage({
-      pluginMessage: {
-        type: 'import-pptx',
-        data: Array.from(new Uint8Array(arrayBuffer)),
-        options: {
-          separateFrames: separateFrames.checked,
-          preserveNames: preserveNames.checked,
+    if (totalSize > 10 * 1024 * 1024) {
+      // Large file: send in chunks
+      updateProgress(5, 'Preparing file transfer...');
+      
+      const totalChunks = Math.ceil(totalSize / CHUNK_SIZE);
+      const fileId = Date.now().toString();
+      
+      // Send start message
+      parent.postMessage({
+        pluginMessage: {
+          type: 'import-pptx-start',
+          fileId,
+          totalSize,
+          totalChunks,
+          options: {
+            separateFrames: separateFrames.checked,
+            preserveNames: preserveNames.checked,
+            organizeLayers: organizeLayers.checked,
+          },
         },
-      },
-    }, '*');
+      }, '*');
+      
+      // Send chunks
+      for (let i = 0; i < totalChunks; i++) {
+        const start = i * CHUNK_SIZE;
+        const end = Math.min(start + CHUNK_SIZE, totalSize);
+        const chunk = uint8Array.slice(start, end);
+        
+        const progressPercent = 5 + Math.floor((i / totalChunks) * 10);
+        updateProgress(progressPercent, `Sending chunk ${i + 1}/${totalChunks}...`);
+        
+        parent.postMessage({
+          pluginMessage: {
+            type: 'import-pptx-chunk',
+            fileId,
+            chunkIndex: i,
+            data: Array.from(chunk),
+          },
+        }, '*');
+        
+        // Small delay to prevent overwhelming the message queue
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      
+      // Send end message
+      parent.postMessage({
+        pluginMessage: {
+          type: 'import-pptx-end',
+          fileId,
+        },
+      }, '*');
+    } else {
+      // Small file: send directly
+      updateProgress(10, 'Sending to plugin...');
+      
+      parent.postMessage({
+        pluginMessage: {
+          type: 'import-pptx',
+          data: Array.from(uint8Array),
+          options: {
+            separateFrames: separateFrames.checked,
+            preserveNames: preserveNames.checked,
+            organizeLayers: organizeLayers.checked,
+          },
+        },
+      }, '*');
+    }
   } catch (error) {
     showStatus(`Error reading file: ${error}`, 'error');
     importBtn.disabled = false;

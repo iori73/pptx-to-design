@@ -44,76 +44,92 @@ export async function convertTextElement(
  * Create a text node from PPTX text element
  */
 async function createTextNode(element: PPTXTextElement): Promise<TextNode> {
-  const textNode = figma.createText();
-  textNode.name = element.name || 'Text';
+  return createStyledTextNode(element.paragraphs, element.width, element.height, {
+    name: element.name || 'Text',
+  });
+}
 
-  // Build full text content and collect style ranges
-  const { fullText, styleRanges } = buildTextContent(element.paragraphs);
+export interface StyledTextOptions {
+  name?: string;
+  /** Fallback color for runs that have none. */
+  defaultColor?: string;
+  /** Fallback alignment when no paragraph specifies one. */
+  defaultAlign?: 'LEFT' | 'CENTER' | 'RIGHT' | 'JUSTIFIED';
+  verticalAlign?: 'TOP' | 'CENTER' | 'BOTTOM';
+  /** When true, height grows to content (default). When false, fixed height. */
+  autoHeight?: boolean;
+}
+
+/**
+ * Create a fully styled Figma text node from PPTX paragraphs. Shared by text
+ * boxes, shapes-with-text, and table cells so they all preserve real fonts,
+ * per-run colors, sizes, and decorations (instead of falling back to Inter).
+ */
+export async function createStyledTextNode(
+  paragraphs: PPTXParagraph[],
+  width: number,
+  height: number,
+  opts: StyledTextOptions = {}
+): Promise<TextNode> {
+  const textNode = figma.createText();
+  textNode.name = opts.name || 'Text';
+
+  const { fullText, styleRanges } = buildTextContent(paragraphs);
 
   if (!fullText.trim()) {
-    // Empty text - set minimal content
     await figma.loadFontAsync({ family: 'Inter', style: 'Regular' });
     textNode.characters = ' ';
-    textNode.resize(element.width, element.height);
+    textNode.resize(Math.max(1, width), Math.max(1, height));
     return textNode;
   }
 
-  // Load all required fonts first
+  // Load all required fonts first (with Inter fallback).
   const fontsToLoad = new Set<string>();
   for (const range of styleRanges) {
     const fontFamily = range.fontFamily || 'Inter';
-    const fontStyle = getFontStyle(range.fontWeight, range.fontStyle);
-    fontsToLoad.add(`${fontFamily}|${fontStyle}`);
+    fontsToLoad.add(`${fontFamily}|${getFontStyle(range.fontWeight, range.fontStyle)}`);
   }
-  // Always ensure Inter Regular is loaded as fallback
   fontsToLoad.add('Inter|Regular');
 
+  const loadedFonts = new Set<string>();
   for (const fontKey of fontsToLoad) {
     const [family, style] = fontKey.split('|');
     try {
       await figma.loadFontAsync({ family, style });
+      loadedFonts.add(fontKey);
     } catch {
-      // Fallback to Inter if font not available
       try {
         await figma.loadFontAsync({ family: 'Inter', style });
+        loadedFonts.add(`Inter|${style}`);
       } catch {
         await figma.loadFontAsync({ family: 'Inter', style: 'Regular' });
+        loadedFonts.add('Inter|Regular');
       }
     }
   }
 
-  // Set the text content
   textNode.characters = fullText;
 
-  // Apply styles to each range
+  const defaultColor = opts.defaultColor || DEFAULT_TEXT_COLOR;
+
   for (const range of styleRanges) {
     const { start, end, fontFamily, fontSize, fontWeight, fontStyle, color, textDecoration } = range;
-
     if (start >= end) continue;
 
-    // Font family and style
     const family = fontFamily || 'Inter';
     const style = getFontStyle(fontWeight, fontStyle);
-    
+    // Use the family only if it (or its fallback) actually loaded.
+    const useFamily = loadedFonts.has(`${family}|${style}`) ? family : 'Inter';
+    const useStyle = loadedFonts.has(`${useFamily}|${style}`) ? style : 'Regular';
     try {
-      textNode.setRangeFontName(start, end, { family, style });
+      textNode.setRangeFontName(start, end, { family: useFamily, style: useStyle });
     } catch {
-      try {
-        textNode.setRangeFontName(start, end, { family: 'Inter', style });
-      } catch {
-        textNode.setRangeFontName(start, end, { family: 'Inter', style: 'Regular' });
-      }
+      textNode.setRangeFontName(start, end, { family: 'Inter', style: 'Regular' });
     }
 
-    // Font size - use default if not specified
-    const finalFontSize = fontSize || DEFAULT_FONT_SIZE;
-    textNode.setRangeFontSize(start, end, finalFontSize);
+    textNode.setRangeFontSize(start, end, fontSize || DEFAULT_FONT_SIZE);
+    textNode.setRangeFills(start, end, [{ type: 'SOLID', color: hexToRgb(color || defaultColor) }]);
 
-    // Color - use default if not specified
-    const finalColor = color || DEFAULT_TEXT_COLOR;
-    textNode.setRangeFills(start, end, [{ type: 'SOLID', color: hexToRgb(finalColor) }]);
-
-    // Text decoration
     if (textDecoration === 'underline') {
       textNode.setRangeTextDecoration(start, end, 'UNDERLINE');
     } else if (textDecoration === 'strikethrough') {
@@ -121,13 +137,18 @@ async function createTextNode(element: PPTXTextElement): Promise<TextNode> {
     }
   }
 
-  // Set text box size
-  textNode.resize(element.width, element.height);
-  textNode.textAutoResize = 'HEIGHT';
+  textNode.resize(Math.max(1, width), Math.max(1, height));
+  textNode.textAutoResize = opts.autoHeight === false ? 'NONE' : 'HEIGHT';
 
-  // Set paragraph alignment (use first paragraph's alignment as default)
-  if (element.paragraphs.length > 0 && element.paragraphs[0].alignment) {
-    textNode.textAlignHorizontal = mapAlignment(element.paragraphs[0].alignment);
+  // Horizontal alignment: prefer the first paragraph that declares one.
+  const aligned = paragraphs.find((p) => p.alignment);
+  if (aligned?.alignment) {
+    textNode.textAlignHorizontal = mapAlignment(aligned.alignment);
+  } else if (opts.defaultAlign) {
+    textNode.textAlignHorizontal = opts.defaultAlign;
+  }
+  if (opts.verticalAlign) {
+    textNode.textAlignVertical = opts.verticalAlign;
   }
 
   return textNode;

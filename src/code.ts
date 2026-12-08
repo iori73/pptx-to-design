@@ -16,7 +16,7 @@ if (typeof setImmediate === 'undefined') {
 }
 
 import { parsePPTX, PPTXParseResult } from './parser/pptxParser';
-import { convertSlideElements } from './converters/groupConverter';
+import { createSlideFrame, createSlideNode, ImportOptions } from './converters/slideConverter';
 import { PPTXSlide } from './types/pptx';
 
 // Show UI
@@ -26,26 +26,92 @@ figma.showUI(__html__, {
   themeColors: true,
 });
 
+// Chunked file transfer state
+interface ChunkedTransfer {
+  totalSize: number;
+  totalChunks: number;
+  receivedChunks: Map<number, Uint8Array>;
+  options: ImportOptions;
+}
+
+const pendingTransfers = new Map<string, ChunkedTransfer>();
+
 // Handle messages from UI
 figma.ui.onmessage = async (msg) => {
   if (msg.type === 'import-pptx') {
-    await handleImport(msg.data, msg.options);
+    // Direct transfer for small files
+    await handleImportFromArray(msg.data, msg.options);
+  } else if (msg.type === 'import-pptx-start') {
+    // Start chunked transfer
+    pendingTransfers.set(msg.fileId, {
+      totalSize: msg.totalSize,
+      totalChunks: msg.totalChunks,
+      receivedChunks: new Map(),
+      options: msg.options,
+    });
+    sendProgress(5, `Receiving file (${formatFileSize(msg.totalSize)})...`);
+  } else if (msg.type === 'import-pptx-chunk') {
+    // Receive a chunk - immediately convert to Uint8Array to save memory
+    const transfer = pendingTransfers.get(msg.fileId);
+    if (transfer) {
+      transfer.receivedChunks.set(msg.chunkIndex, new Uint8Array(msg.data));
+      const received = transfer.receivedChunks.size;
+      const percent = 5 + Math.floor((received / transfer.totalChunks) * 10);
+      sendProgress(percent, `Received chunk ${received}/${transfer.totalChunks}...`);
+    }
+  } else if (msg.type === 'import-pptx-end') {
+    // Complete chunked transfer
+    const transfer = pendingTransfers.get(msg.fileId);
+    if (transfer) {
+      sendProgress(15, 'Assembling file...');
+      
+      // Assemble chunks directly into a single Uint8Array
+      const assembledData = new Uint8Array(transfer.totalSize);
+      let offset = 0;
+      
+      for (let i = 0; i < transfer.totalChunks; i++) {
+        const chunk = transfer.receivedChunks.get(i);
+        if (chunk) {
+          assembledData.set(chunk, offset);
+          offset += chunk.length;
+        }
+      }
+      
+      // Clean up to free memory
+      pendingTransfers.delete(msg.fileId);
+      
+      // Process the assembled file
+      await handleImportFromBuffer(assembledData.buffer, transfer.options);
+    }
   }
 };
 
-interface ImportOptions {
-  separateFrames: boolean;
-  preserveNames: boolean;
+function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/**
+ * Handle import from number array (small files)
+ */
+async function handleImportFromArray(data: number[], options: ImportOptions): Promise<void> {
+  const arrayBuffer = new Uint8Array(data).buffer;
+  await handleImportFromBuffer(arrayBuffer, options);
+}
+
+/**
+ * Handle import from ArrayBuffer (large files via chunked transfer)
+ */
+async function handleImportFromBuffer(arrayBuffer: ArrayBuffer, options: ImportOptions): Promise<void> {
+  await handleImport(arrayBuffer, options);
 }
 
 /**
  * Handle the PPTX import
  */
-async function handleImport(data: number[], options: ImportOptions): Promise<void> {
+async function handleImport(arrayBuffer: ArrayBuffer, options: ImportOptions): Promise<void> {
   try {
-    // Convert array back to ArrayBuffer
-    const arrayBuffer = new Uint8Array(data).buffer;
-
     // Update progress
     sendProgress(15, 'Parsing PowerPoint file...');
 
@@ -61,64 +127,73 @@ async function handleImport(data: number[], options: ImportOptions): Promise<voi
       throw new Error('No slides found in the PowerPoint file');
     }
 
-    // Debug: Log parse results
-    console.log('[DEBUG] Parse result:', JSON.stringify({
-      slideCount: parseResult.slides.length,
-      slideWidth: parseResult.slideWidth,
-      slideHeight: parseResult.slideHeight,
-      themeColors: parseResult.theme?.colors ? Object.fromEntries(parseResult.theme.colors) : null,
-      slides: parseResult.slides.map((s, i) => ({
-        index: i,
-        elementCount: s.elements.length,
-        elements: s.elements.map(e => ({
-          type: e.type,
-          name: e.name,
-          x: e.x,
-          y: e.y,
-          width: e.width,
-          height: e.height,
-          // Include text info for debugging
-          ...(e.type === 'text' ? { paragraphs: (e as any).paragraphs } : {}),
-          ...(e.type === 'shape' && (e as any).text ? { text: (e as any).text } : {}),
-        }))
-      }))
-    }, null, 2));
-
     sendProgress(30, `Found ${parseResult.slides.length} slide(s). Creating Figma elements...`);
 
-    // Create slides in Figma
-    const createdFrames: FrameNode[] = [];
     const totalSlides = parseResult.slides.length;
 
-    for (let i = 0; i < totalSlides; i++) {
-      const slide = parseResult.slides[i];
-      const progressPercent = 30 + Math.floor((i / totalSlides) * 60);
-      sendProgress(progressPercent, `Converting slide ${i + 1}/${totalSlides}...`);
+    if (figma.editorType === 'slides') {
+      // Figma Slides editor: build a SlideNode per slide. The deck handles
+      // layout/positioning automatically, so no row layout is needed.
+      const createdSlides: SlideNode[] = [];
+      for (let i = 0; i < totalSlides; i++) {
+        const slide = parseResult.slides[i];
+        const progressPercent = 30 + Math.floor((i / totalSlides) * 60);
+        sendProgress(progressPercent, `Converting slide ${i + 1}/${totalSlides}...`);
 
-      const frame = await createSlideFrame(
-        slide,
-        parseResult.slideWidth,
-        parseResult.slideHeight,
-        options,
-        i
-      );
-
-      createdFrames.push(frame);
-    }
-
-    // Position frames in a row
-    if (options.separateFrames && createdFrames.length > 1) {
-      let offsetX = 0;
-      for (const frame of createdFrames) {
-        frame.x = offsetX;
-        frame.y = 0;
-        offsetX += frame.width + 50; // 50px gap between slides
+        const slideNode = await createSlideNode(
+          slide,
+          parseResult.slideWidth,
+          parseResult.slideHeight,
+          options,
+          i
+        );
+        createdSlides.push(slideNode);
       }
-    }
 
-    // Select the created frames
-    figma.currentPage.selection = createdFrames;
-    figma.viewport.scrollAndZoomIntoView(createdFrames);
+      // Focus the first created slide. Selection/viewport APIs behave
+      // differently in the Slides editor, so guard against failures — the
+      // import itself has already succeeded by this point.
+      try {
+        if (createdSlides.length > 0) {
+          figma.currentPage.selection = [createdSlides[0]];
+          figma.viewport.scrollAndZoomIntoView([createdSlides[0]]);
+        }
+      } catch (e) {
+        console.warn('Could not focus created slide:', e);
+      }
+    } else {
+      // Figma Design editor: build a Frame per slide and lay them out in a row.
+      const createdFrames: FrameNode[] = [];
+      for (let i = 0; i < totalSlides; i++) {
+        const slide = parseResult.slides[i];
+        const progressPercent = 30 + Math.floor((i / totalSlides) * 60);
+        sendProgress(progressPercent, `Converting slide ${i + 1}/${totalSlides}...`);
+
+        const frame = await createSlideFrame(
+          slide,
+          parseResult.slideWidth,
+          parseResult.slideHeight,
+          options,
+          i
+        );
+
+        createdFrames.push(frame);
+      }
+
+      // Position frames in a row
+      if (options.separateFrames && createdFrames.length > 1) {
+        let offsetX = 0;
+        for (const frame of createdFrames) {
+          frame.x = offsetX;
+          frame.y = 0;
+          offsetX += frame.width + 50; // 50px gap between slides
+        }
+      }
+
+      // Select the created frames
+      figma.currentPage.selection = createdFrames;
+      figma.viewport.scrollAndZoomIntoView(createdFrames);
+    }
 
     sendProgress(100, 'Import complete!');
     
@@ -134,59 +209,6 @@ async function handleImport(data: number[], options: ImportOptions): Promise<voi
       message: `Import failed: ${error instanceof Error ? error.message : 'Unknown error'}`,
     });
   }
-}
-
-/**
- * Create a Figma frame for a slide
- */
-async function createSlideFrame(
-  slide: PPTXSlide,
-  width: number,
-  height: number,
-  options: ImportOptions,
-  slideIndex: number
-): Promise<FrameNode> {
-  // Create the main slide frame
-  const frame = figma.createFrame();
-  frame.name = options.preserveNames ? `Slide ${slide.index}` : `Slide ${slideIndex + 1}`;
-  frame.resize(width, height);
-
-  // Set background
-  if (slide.background) {
-    if (slide.background.type === 'solid' && slide.background.color) {
-      frame.fills = [{
-        type: 'SOLID',
-        color: hexToRgb(slide.background.color),
-      }];
-    } else if (slide.background.type === 'gradient' && slide.background.gradientStops) {
-      const stops: ColorStop[] = slide.background.gradientStops.map((stop) => ({
-        color: { ...hexToRgb(stop.color), a: 1 },
-        position: stop.position,
-      }));
-      frame.fills = [{
-        type: 'GRADIENT_LINEAR',
-        gradientTransform: [[1, 0, 0], [0, 1, 0]],
-        gradientStops: stops,
-      }];
-    }
-  } else {
-    // Default white background
-    frame.fills = [{
-      type: 'SOLID',
-      color: { r: 1, g: 1, b: 1 },
-    }];
-  }
-
-  // Convert all elements
-  await convertSlideElements(
-    slide.elements,
-    frame,
-    (current, total, message) => {
-      // Optional: More granular progress updates
-    }
-  );
-
-  return frame;
 }
 
 /**
@@ -222,16 +244,5 @@ function countSlideElements(elements: any[]): number {
     }
   }
   return count;
-}
-
-/**
- * Convert hex color to RGB
- */
-function hexToRgb(hex: string): RGB {
-  const cleanHex = hex.replace('#', '');
-  const r = parseInt(cleanHex.substring(0, 2), 16) / 255;
-  const g = parseInt(cleanHex.substring(2, 4), 16) / 255;
-  const b = parseInt(cleanHex.substring(4, 6), 16) / 255;
-  return { r, g, b };
 }
 

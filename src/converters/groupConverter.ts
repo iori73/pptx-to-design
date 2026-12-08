@@ -1,6 +1,6 @@
-import { PPTXGroupElement, PPTXElement } from '../types/pptx';
-import { convertTextElement } from './textConverter';
-import { convertShapeElement } from './shapeConverter';
+import { PPTXGroupElement, PPTXElement, PPTXContainerElement } from '../types/pptx';
+import { convertTextElement, paragraphsToPlainText } from './textConverter';
+import { convertShapeElement, styleFrameLikeRectangle } from './shapeConverter';
 import { convertImageElement } from './imageConverter';
 import { convertTableElement } from './tableConverter';
 import { convertChartElement } from './chartConverter';
@@ -12,54 +12,84 @@ export async function convertGroupElement(
   element: PPTXGroupElement,
   parent: FrameNode | GroupNode,
   progressCallback?: (message: string) => void
-): Promise<GroupNode | FrameNode> {
-  // Create a temporary frame to hold children
-  const tempFrame = figma.createFrame();
-  tempFrame.name = element.name || 'Group';
-  tempFrame.x = element.x;
-  tempFrame.y = element.y;
-  tempFrame.resize(element.width, element.height);
-  tempFrame.fills = [];
-  tempFrame.clipsContent = false;
-
-  // Convert all children
+): Promise<GroupNode | FrameNode | null> {
+  // Children already carry absolute slide coordinates (the parser maps group
+  // child-coordinate space chOff/chExt → parent space). Convert them directly
+  // into the parent, then group — Figma's group fits its own bounding box, so we
+  // must NOT reassign group.x/y afterwards (that was the offset bug).
   const children: SceneNode[] = [];
   for (const child of element.children) {
-    const childNode = await convertElement(child, tempFrame, progressCallback);
+    const childNode = await convertElement(child, parent, progressCallback);
     if (childNode) {
       children.push(childNode);
     }
   }
 
-  // If we have children, create a group
-  if (children.length > 0) {
-    // Move children to parent first
-    for (const child of children) {
-      parent.appendChild(child);
-    }
-    
-    // Create group from children
-    const group = figma.group(children, parent);
-    group.name = element.name || 'Group';
-    
-    // Apply position
-    group.x = element.x;
-    group.y = element.y;
-    
-    // Apply rotation if present
-    if (element.rotation) {
-      group.rotation = -element.rotation;
-    }
-    
-    // Remove the temporary frame
-    tempFrame.remove();
-    
-    return group;
+  if (children.length === 0) {
+    return null;
   }
 
-  // No children, return empty frame
-  parent.appendChild(tempFrame);
-  return tempFrame;
+  const group = figma.group(children, parent);
+  group.name = element.name || 'Group';
+
+  // Group rotation rotates all children about the group center (matches PPTX).
+  if (element.rotation) {
+    group.rotation = -element.rotation;
+  }
+
+  return group;
+}
+
+/**
+ * Convert an inferred container ("Organize layers") to a Frame that holds its
+ * children. Nothing moves: the frame sits exactly on the container shape, and
+ * each child is converted at its absolute slide position, then reparented with
+ * its offset corrected by the frame's position.
+ */
+export async function convertContainerElement(
+  element: PPTXContainerElement,
+  parent: FrameNode | GroupNode,
+  progressCallback?: (message: string) => void
+): Promise<FrameNode> {
+  const shape = element.frame;
+  const frame = figma.createFrame();
+  frame.name = element.name || 'Card';
+  frame.resize(Math.max(1, shape.width), Math.max(1, shape.height));
+  frame.clipsContent = false;
+  frame.fills = [];
+  frame.x = shape.x;
+  frame.y = shape.y;
+  parent.appendChild(frame);
+
+  const adopt = (node: SceneNode) => {
+    const cx = node.x;
+    const cy = node.y;
+    frame.appendChild(node);
+    node.x = cx - frame.x;
+    node.y = cy - frame.y;
+  };
+
+  // A plain filled box becomes the frame's own fill. A border (drawn above
+  // children if put on a frame) or text inside the box keeps the shape as a
+  // background layer instead, so the look is unchanged.
+  const hasText = !!shape.text && paragraphsToPlainText(shape.text).trim().length > 0;
+  const hasStroke = !!shape.stroke && shape.stroke.width > 0;
+  if (!hasText && !hasStroke) {
+    styleFrameLikeRectangle(frame, shape);
+  } else {
+    const background = await convertShapeElement(
+      hasText ? shape : { ...shape, name: 'Background' },
+      parent
+    );
+    adopt(background);
+  }
+
+  for (const child of element.children) {
+    const node = await convertElement(child, parent, progressCallback);
+    if (node) adopt(node);
+  }
+
+  return frame;
 }
 
 /**
@@ -84,6 +114,8 @@ export async function convertElement(
         return await convertChartElement(element, parent);
       case 'group':
         return await convertGroupElement(element, parent, progressCallback);
+      case 'container':
+        return await convertContainerElement(element, parent, progressCallback);
       default:
         console.warn('Unknown element type:', (element as any).type);
         return null;

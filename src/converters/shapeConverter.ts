@@ -1,5 +1,5 @@
 import { PPTXShapeElement, PPTXShapeType, PPTXFill, PPTXStroke, PPTXParagraph } from '../types/pptx';
-import { paragraphsToPlainText, getFirstTextStyle } from './textConverter';
+import { paragraphsToPlainText, createStyledTextNode } from './textConverter';
 
 // Default text color (black)
 const DEFAULT_TEXT_COLOR = '#000000';
@@ -49,27 +49,42 @@ export async function convertShapeElement(
       shapeNode = createRectangle(element);
   }
 
-  // Apply position
-  shapeNode.x = element.x;
-  shapeNode.y = element.y;
+  const isLine = element.shapeType === 'line' || element.shapeType === 'connector';
 
-  // Apply rotation if present
-  if (element.rotation) {
-    shapeNode.rotation = -element.rotation; // Figma uses opposite direction
+  // Apply position. Lines compute their own position/rotation from the diagonal.
+  if (!isLine) {
+    shapeNode.x = element.x;
+    shapeNode.y = element.y;
+    if (element.rotation) {
+      shapeNode.rotation = -element.rotation; // Figma uses opposite direction
+    }
   }
 
   // If shape has text, create a group with shape and text
   if (element.text && element.text.length > 0) {
     const text = paragraphsToPlainText(element.text);
     if (text.trim()) {
-      const group = await createShapeWithText(shapeNode, element, text);
-      parent.appendChild(group);
+      const group = await createShapeWithText(shapeNode, element, text, parent);
       return group;
     }
   }
 
   parent.appendChild(shapeNode);
   return shapeNode;
+}
+
+/**
+ * Give a Frame the same fill and corner radius a rectangle made from this
+ * shape would have (used by "Organize layers" containers). Strokes are not
+ * applied: Figma draws a frame's stroke above its children, so bordered
+ * containers keep the border on a separate background rectangle instead.
+ */
+export function styleFrameLikeRectangle(frame: FrameNode, element: PPTXShapeElement): void {
+  applyFill(frame, element.fill);
+  frame.strokes = [];
+  if (element.shapeType === 'roundRect' && element.cornerRadius) {
+    frame.cornerRadius = element.cornerRadius;
+  }
 }
 
 /**
@@ -227,7 +242,24 @@ function createArrow(element: PPTXShapeElement): FrameNode {
 function createLine(element: PPTXShapeElement): LineNode {
   const line = figma.createLine();
   line.name = element.name || 'Line';
-  line.resize(element.width, 0);
+
+  // A LineNode in Figma is a horizontal segment of a given length plus rotation.
+  // Represent the connector's bounding-box diagonal: length = hypot(w, h),
+  // rotated so its endpoints land on the box corners. Rotation is about the
+  // node center, so place the segment so its center matches the box center.
+  const w = element.width;
+  const h = element.height;
+  const length = Math.hypot(w, h) || Math.max(Math.abs(w), 1);
+  line.resize(length, 0);
+
+  // Slope sign flips when exactly one of flipH/flipV is set.
+  let theta = Math.atan2(h, w); // screen coords (y-down), clockwise-positive
+  if (!!element.flipH !== !!element.flipV) theta = -theta;
+  let rotationDeg = (-theta * 180) / Math.PI; // Figma rotation is CCW-positive
+  if (element.rotation) rotationDeg -= element.rotation;
+  line.rotation = rotationDeg;
+  line.x = element.x + w / 2 - length / 2;
+  line.y = element.y + h / 2;
 
   // Apply stroke
   if (element.stroke) {
@@ -260,62 +292,31 @@ function createLine(element: PPTXShapeElement): LineNode {
 async function createShapeWithText(
   shapeNode: SceneNode,
   element: PPTXShapeElement,
-  text: string
+  text: string,
+  parent: FrameNode | GroupNode
 ): Promise<GroupNode> {
-  // Create text node
-  const textNode = figma.createText();
-  textNode.name = 'Text';
-
-  // Get text style from paragraphs
-  const textStyle = element.text ? getFirstTextStyle(element.text) : {};
-
-  // Load font
-  const fontStyle = textStyle.fontWeight === 'bold' ? 'Bold' : 'Regular';
-  try {
-    await figma.loadFontAsync({ family: 'Inter', style: fontStyle });
-  } catch {
-    await figma.loadFontAsync({ family: 'Inter', style: 'Regular' });
-  }
-  
-  textNode.characters = text;
-  
-  // Apply font size
-  if (textStyle.fontSize) {
-    textNode.fontSize = textStyle.fontSize;
-  } else {
-    textNode.fontSize = DEFAULT_FONT_SIZE;
-  }
-  
-  // Apply text color - use default if not specified
-  const textColor = textStyle.color || DEFAULT_TEXT_COLOR;
-  textNode.fills = [{ type: 'SOLID', color: hexToRgb(textColor) }];
-  
-  // Apply alignment
-  if (textStyle.alignment) {
-    textNode.textAlignHorizontal = mapAlignment(textStyle.alignment);
-  } else {
-    textNode.textAlignHorizontal = 'CENTER';
-  }
-  textNode.textAlignVertical = 'CENTER';
-  
-  // Set text box size
-  // Calculate safe size for text box to avoid negative dimensions
-  const minSize = 1; // Minimum size to avoid errors
   const paddingX = Math.min(8, element.width / 4);
   const paddingY = Math.min(8, element.height / 4);
-  
-  const textBoxWidth = Math.max(minSize, element.width - (paddingX * 2));
-  const textBoxHeight = Math.max(minSize, element.height - (paddingY * 2));
-  
-  textNode.resize(textBoxWidth, textBoxHeight);
-  textNode.textAutoResize = 'HEIGHT';
+  const textBoxWidth = Math.max(1, element.width - paddingX * 2);
+  const textBoxHeight = Math.max(1, element.height - paddingY * 2);
 
-  // Position text centered in shape
+  // Reuse the unified styled-text builder so shape text keeps real fonts,
+  // per-run colors, sizes, and decorations. Default to centered (typical for
+  // shapes); the parser supplies run colors from the shape's style fontRef.
+  const textNode = await createStyledTextNode(element.text || [], textBoxWidth, textBoxHeight, {
+    name: 'Text',
+    defaultAlign: 'CENTER',
+    verticalAlign: 'CENTER',
+  });
+
+  // Position text centered within the shape's bounds.
   textNode.x = element.x + (element.width - textNode.width) / 2;
   textNode.y = element.y + (element.height - textNode.height) / 2;
 
-  // Group shape and text
-  const group = figma.group([shapeNode, textNode], figma.currentPage);
+  // Group shape and text under the real parent (NOT the page root).
+  parent.appendChild(shapeNode);
+  parent.appendChild(textNode);
+  const group = figma.group([shapeNode, textNode], parent);
   group.name = element.name || 'Shape with Text';
 
   return group;
