@@ -296,6 +296,15 @@
       justify-content: space-between;
       padding: 8px 0;
     }
+
+    .option-sub {
+      padding-left: 16px;
+    }
+
+    .option-item.is-disabled {
+      opacity: 0.4;
+      pointer-events: none;
+    }
     
     .option-label {
       font-size: 13px;
@@ -390,6 +399,13 @@
         <span class="option-label" title="Wrap cards and boxes in frames with their contents, and name layers from their text">Organize layers (group cards, name from text)</span>
         <label class="toggle">
           <input type="checkbox" id="organizeLayers" checked>
+          <span class="toggle-slider"></span>
+        </label>
+      </div>
+      <div class="option-item option-sub" id="autoLayoutRow">
+        <span class="option-label" title="Cards become Auto Layout frames that reflow when you edit them. Spacing can shift by up to 3px; cards that would move more keep exact positions.">Auto Layout in cards (editable)</span>
+        <label class="toggle">
+          <input type="checkbox" id="autoLayout">
           <span class="toggle-slider"></span>
         </label>
       </div>

@@ -61,6 +61,21 @@ class MockNode {
   dashPattern: number[] = [];
   cornerRadius = 0;
   clipsContent = false;
+  // Auto Layout (frames) and Auto Layout child properties.
+  layoutMode: 'NONE' | 'VERTICAL' | 'HORIZONTAL' = 'NONE';
+  primaryAxisSizingMode = 'FIXED';
+  counterAxisSizingMode = 'FIXED';
+  primaryAxisAlignItems = 'MIN';
+  counterAxisAlignItems = 'MIN';
+  itemSpacing = 0;
+  paddingTop = 0;
+  paddingBottom = 0;
+  paddingLeft = 0;
+  paddingRight = 0;
+  layoutAlign = 'INHERIT';
+  layoutGrow = 0;
+  layoutPositioning = 'AUTO';
+  minHeight: number | null = null;
   parent: MockNode | null = null;
   children: MockNode[] = [];
 
@@ -91,6 +106,12 @@ class MockNode {
     this.children.push(child);
     child.x = ax - this.absoluteX;
     child.y = ay - this.absoluteY;
+  }
+
+  insertChild(index: number, child: MockNode): void {
+    this.appendChild(child);
+    this.children.pop();
+    this.children.splice(index, 0, child);
   }
 
   remove(): void {
@@ -141,6 +162,20 @@ interface RangeStyle<T> {
 }
 
 class TextNode extends MockNode {
+  constructor() {
+    super();
+    // Like Figma: with auto-height, `height` reads back the measured text
+    // height, not the box it was resized to.
+    let boxHeight = 0;
+    Object.defineProperty(this, 'height', {
+      get: () => (this.textAutoResize === 'HEIGHT' || this.textAutoResize === 'WIDTH_AND_HEIGHT'
+        ? this.computedHeight
+        : boxHeight),
+      set: (v: number) => { boxHeight = v; },
+      configurable: true,
+      enumerable: true,
+    });
+  }
   type = 'TEXT';
   characters = '';
   fontSize = 12;
@@ -295,3 +330,66 @@ export {
   PolygonNode, StarNode, LineNode, GroupNode, TextNode,
 };
 export { currentPage };
+
+
+// ---------------------------------------------------------------------------
+// Auto Layout simulation (subset used by src/structure/autoLayout.ts):
+// VERTICAL/HORIZONTAL flow, padding, itemSpacing, primary/counter alignment,
+// STRETCH children, minHeight, hug (AUTO) counter axis, ABSOLUTE children.
+// Call applyAutoLayouts(root) before serializing.
+// ---------------------------------------------------------------------------
+
+function layoutHeight(n: MockNode): number {
+  const h = n.type === 'TEXT' ? (n as any).computedHeight : n.height;
+  return Math.max(h, n.minHeight ?? 0);
+}
+
+function layoutFrame(f: MockNode): void {
+  if (f.layoutMode === 'NONE') return;
+  const flow = f.children.filter((c) => c.layoutPositioning !== 'ABSOLUTE' && c.visible);
+  const innerW = f.width - f.paddingLeft - f.paddingRight;
+  if (f.layoutMode === 'VERTICAL') {
+    for (const c of flow) {
+      if (c.layoutAlign === 'STRETCH') c.resize(innerW, c.height);
+      layoutFrame(c);
+    }
+    let y = f.paddingTop;
+    for (const c of flow) {
+      let x = f.paddingLeft;
+      if (c.layoutAlign !== 'STRETCH') {
+        if (f.counterAxisAlignItems === 'CENTER') x = f.paddingLeft + (innerW - c.width) / 2;
+        else if (f.counterAxisAlignItems === 'MAX') x = f.paddingLeft + innerW - c.width;
+      }
+      c.x = x;
+      c.y = y;
+      y += layoutHeight(c) + f.itemSpacing;
+    }
+    if (f.primaryAxisSizingMode === 'AUTO') f.height = y - (flow.length ? f.itemSpacing : 0) + f.paddingBottom;
+  } else {
+    for (const c of flow) layoutFrame(c);
+    const total = flow.reduce((s, c) => s + c.width, 0) + f.itemSpacing * Math.max(0, flow.length - 1);
+    let x = f.paddingLeft;
+    if (f.primaryAxisAlignItems === 'CENTER') x = f.paddingLeft + (innerW - total) / 2;
+    else if (f.primaryAxisAlignItems === 'MAX') x = f.paddingLeft + innerW - total;
+    let maxH = 0;
+    for (const c of flow) {
+      c.x = x;
+      c.y = f.paddingTop;
+      x += c.width + f.itemSpacing;
+      maxH = Math.max(maxH, layoutHeight(c));
+    }
+    if (f.counterAxisSizingMode === 'AUTO') f.height = f.paddingTop + maxH + f.paddingBottom;
+  }
+}
+
+/** Run Auto Layout on every auto-layout frame under `root` (outermost first). */
+export function applyAutoLayouts(root: any): void {
+  const visit = (n: MockNode) => {
+    if (n.layoutMode !== 'NONE') {
+      layoutFrame(n);
+      return; // layoutFrame recurses into nested auto-layout children
+    }
+    for (const c of n.children) visit(c);
+  };
+  visit(root as MockNode);
+}

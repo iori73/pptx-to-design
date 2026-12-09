@@ -32,9 +32,17 @@ interface Box { x: number; y: number; w: number; h: number }
 export function organizeElements(
   elements: PPTXElement[],
   slideWidth: number,
-  slideHeight: number
+  slideHeight: number,
+  opts: { autoLayout?: boolean } = {}
 ): PPTXElement[] {
-  return organizeLevel(elements, slideWidth * slideHeight).map(renameDeep);
+  const organized = organizeLevel(elements, slideWidth * slideHeight).map(renameDeep);
+  return opts.autoLayout ? organized.map(markAutoLayout) : organized;
+}
+
+function markAutoLayout(el: PPTXElement): PPTXElement {
+  if (el.type === 'container') return { ...el, autoLayout: true, children: el.children.map(markAutoLayout) };
+  if (el.type === 'group') return { ...el, children: el.children.map(markAutoLayout) };
+  return el;
 }
 
 // ---------------------------------------------------------------------------

@@ -7,6 +7,8 @@ export interface ImportOptions {
   preserveNames: boolean;
   /** Infer cards/containers as Frames and name layers from their text. */
   organizeLayers?: boolean;
+  /** With organizeLayers: make cards vertical Auto Layout frames when safe. */
+  autoLayout?: boolean;
 }
 
 /**
@@ -63,7 +65,7 @@ export async function createSlideFrame(
 
   // Convert all elements
   const elements = options.organizeLayers
-    ? organizeElements(slide.elements, width, height)
+    ? organizeElements(slide.elements, width, height, { autoLayout: !!options.autoLayout })
     : slide.elements;
   await convertSlideElements(elements, frame, () => {
     // Optional: more granular progress updates
