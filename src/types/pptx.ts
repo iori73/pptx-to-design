@@ -186,6 +186,8 @@ export interface PPTXContainerElement extends PPTXBaseElement {
   type: 'container';
   frame: PPTXShapeElement;
   children: PPTXElement[];
+  /** Try to turn this container into a vertical Auto Layout frame. */
+  autoLayout?: boolean;
 }
 
 // Conversion context

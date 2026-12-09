@@ -10,7 +10,7 @@ import './figma-mock'; // installs globalThis.figma — MUST be first
 import { Resvg } from '@resvg/resvg-js';
 import { createSlideFrame } from '../../src/converters/slideConverter';
 import { PPTXElement, PPTXSlide, PPTXShapeElement, PPTXTextElement } from '../../src/types/pptx';
-import { resetFigma } from './figma-mock';
+import { resetFigma, applyAutoLayouts } from './figma-mock';
 import { serializeNode } from './serialize';
 import { renderSlideSVG } from './render-svg';
 
@@ -46,9 +46,10 @@ function check(cond: boolean, msg: string) {
   if (!cond) failures++;
 }
 
-async function build(organizeLayers: boolean) {
+async function build(organizeLayers: boolean, autoLayout = false) {
   resetFigma();
-  const frame = await createSlideFrame(slide, W, H, { separateFrames: false, preserveNames: true, organizeLayers }, 0);
+  const frame = await createSlideFrame(slide, W, H, { separateFrames: false, preserveNames: true, organizeLayers, autoLayout }, 0);
+  applyAutoLayouts(frame);
   const root = serializeNode(frame as any);
   const svg = renderSlideSVG(root, W, H, 1);
   const png = new Resvg(svg, { background: 'white' }).render().asPng();
@@ -87,6 +88,41 @@ async function main() {
   check(top.length === 6, `top level has 6 layers (got ${top.length})`);
 
   check(Buffer.compare(Buffer.from(off.png), Buffer.from(on.png)) === 0, 'rendered slide is pixel-identical with the option off and on');
+
+  // --- Auto Layout -------------------------------------------------------
+  const al = await build(true, true);
+  const absOf = (n: any): { x: number; y: number } => n.parent && n.parent.type !== 'PAGE'
+    ? { x: absOf(n.parent).x + n.x, y: absOf(n.parent).y + n.y } : { x: n.x, y: n.y };
+  // Deepest descendant with this name (the card and wrapper rows share names
+  // with what they hold).
+  const find = (n: any, name: string): any => {
+    for (const c of n.children) {
+      const deeper = find(c, name);
+      if (deeper) return deeper;
+      if (c.name === name) return c;
+    }
+    return null;
+  };
+  const liveCard = al.frame.children.find((c: any) => c.name === 'TO（11）さん');
+  check(liveCard?.layoutMode === 'VERTICAL', 'Auto Layout: card A becomes a vertical Auto Layout frame');
+  if (liveCard) {
+    const bg = liveCard.children.find((c: any) => c.name === 'Background');
+    check(bg?.layoutPositioning === 'ABSOLUTE' && bg.x === 0 && bg.y === 0, 'Auto Layout: border background stays absolute at the back');
+    const texts = ['TO（11）さん', '家族・就業', '夫、子3人（3歳・1歳・0歳）'];
+    check(texts.every((t) => find(liveCard, t)?.layoutAlign === 'STRETCH'), 'Auto Layout: full-width texts fill the card width');
+    const original: Record<string, [number, number]> = {
+      'TO（11）さん': [110, 220], '家族・就業': [110, 260], '夫、子3人（3歳・1歳・0歳）': [110, 290], 'Oval 3': [150, 110],
+    };
+    let worst = 0;
+    for (const [name, [x, y]] of Object.entries(original)) {
+      const p = absOf(find(liveCard, name));
+      worst = Math.max(worst, Math.abs(p.x - x), Math.abs(p.y - y));
+    }
+    check(worst <= 3, `Auto Layout: every item stays within 3px of its PowerPoint position (worst ${worst.toFixed(1)}px)`);
+  }
+  const liveB = al.frame.children.find((c: any) => c.name === 'MI（07）さん');
+  check(liveB?.layoutMode === 'NONE', 'Auto Layout: a card with a single child keeps exact positions');
+  check(al.root.children.length === 6, 'Auto Layout: top-level structure unchanged');
 
   if (failures) {
     console.error(`\n${failures} check(s) failed`);

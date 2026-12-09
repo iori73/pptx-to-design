@@ -13,7 +13,7 @@ import * as path from 'path';
 import { Resvg } from '@resvg/resvg-js';
 import { parsePPTX } from '../../src/parser/pptxParser';
 import { createSlideFrame } from '../../src/converters/slideConverter';
-import { currentPage, resetFigma, fontRequests, warnings } from './figma-mock';
+import { currentPage, resetFigma, fontRequests, warnings, applyAutoLayouts } from './figma-mock';
 import { serializeNode } from './serialize';
 import { renderSlideSVG } from './render-svg';
 import { loadConfig } from './config';
@@ -41,8 +41,9 @@ async function main() {
     const slide = result.slides[i];
     const frame = await createSlideFrame(
       slide, result.slideWidth, result.slideHeight,
-      { separateFrames: false, preserveNames: true, organizeLayers: process.env.ORGANIZE === '1' }, i
+      { separateFrames: false, preserveNames: true, organizeLayers: process.env.ORGANIZE === '1', autoLayout: process.env.AUTOLAYOUT === '1' }, i
     );
+    applyAutoLayouts(frame);
     const root = serializeNode(frame as any);
     const svg = renderSlideSVG(root, result.slideWidth, result.slideHeight, cfg.scale);
     const png = new Resvg(svg, { background: 'white' }).render().asPng();

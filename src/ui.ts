@@ -16,6 +16,17 @@ const status = document.getElementById('status') as HTMLDivElement;
 const separateFrames = document.getElementById('separateFrames') as HTMLInputElement;
 const preserveNames = document.getElementById('preserveNames') as HTMLInputElement;
 const organizeLayers = document.getElementById('organizeLayers') as HTMLInputElement;
+const autoLayout = document.getElementById('autoLayout') as HTMLInputElement;
+const autoLayoutRow = document.getElementById('autoLayoutRow') as HTMLDivElement;
+
+// Auto Layout works on the cards that "Organize layers" finds, so it is only
+// available while that option is on.
+function syncAutoLayoutAvailability(): void {
+  autoLayout.disabled = !organizeLayers.checked;
+  autoLayoutRow.classList.toggle('is-disabled', !organizeLayers.checked);
+}
+organizeLayers.addEventListener('change', syncAutoLayoutAvailability);
+syncAutoLayoutAvailability();
 
 // Drop zone events
 dropZone.addEventListener('click', () => fileInput.click());
@@ -108,6 +119,7 @@ importBtn.addEventListener('click', async () => {
             separateFrames: separateFrames.checked,
             preserveNames: preserveNames.checked,
             organizeLayers: organizeLayers.checked,
+            autoLayout: organizeLayers.checked && autoLayout.checked,
           },
         },
       }, '*');
@@ -153,6 +165,7 @@ importBtn.addEventListener('click', async () => {
             separateFrames: separateFrames.checked,
             preserveNames: preserveNames.checked,
             organizeLayers: organizeLayers.checked,
+            autoLayout: organizeLayers.checked && autoLayout.checked,
           },
         },
       }, '*');

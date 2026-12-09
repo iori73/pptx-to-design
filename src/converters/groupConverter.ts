@@ -1,6 +1,7 @@
 import { PPTXGroupElement, PPTXElement, PPTXContainerElement } from '../types/pptx';
 import { convertTextElement, paragraphsToPlainText } from './textConverter';
 import { convertShapeElement, styleFrameLikeRectangle } from './shapeConverter';
+import { planVerticalStack, applyVerticalStack, StackEntry, lastRejectReason } from '../structure/autoLayout';
 import { convertImageElement } from './imageConverter';
 import { convertTableElement } from './tableConverter';
 import { convertChartElement } from './chartConverter';
@@ -74,19 +75,36 @@ export async function convertContainerElement(
   // background layer instead, so the look is unchanged.
   const hasText = !!shape.text && paragraphsToPlainText(shape.text).trim().length > 0;
   const hasStroke = !!shape.stroke && shape.stroke.width > 0;
+  let background: SceneNode | null = null;
   if (!hasText && !hasStroke) {
     styleFrameLikeRectangle(frame, shape);
   } else {
-    const background = await convertShapeElement(
+    background = await convertShapeElement(
       hasText ? shape : { ...shape, name: 'Background' },
       parent
     );
     adopt(background);
   }
 
+  const entries: StackEntry[] = [];
   for (const child of element.children) {
     const node = await convertElement(child, parent, progressCallback);
-    if (node) adopt(node);
+    if (node) {
+      adopt(node);
+      entries.push({
+        node,
+        box: { x: child.x - shape.x, y: child.y - shape.y, w: child.width, h: child.height },
+      });
+    }
+  }
+
+  // Optional Auto Layout. A container whose own shape has text keeps exact
+  // positions (its text overlays the stack). The plan is only applied when
+  // every item stays within a few px of where PowerPoint put it.
+  if (element.autoLayout && !hasText) {
+    const plan = planVerticalStack(frame.width, frame.height, entries);
+    if (plan) applyVerticalStack(frame, plan, background);
+    else (globalThis as any).__pptxAutoLayoutDebug?.(frame.name, lastRejectReason);
   }
 
   return frame;
