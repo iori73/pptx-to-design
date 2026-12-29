@@ -2,7 +2,7 @@
 
 最新の状況を一番上に書く。細かい変更の理由と検証は CHANGELOG.md。
 
-## 現在の状況（2026-12-09）
+## 現在の状況（2026-12-28）
 
 - **公開済み（live）**: https://www.figma.com/community/plugin/1579722656902401183 （ID 1579722656902401183）
   - ユーザー 20.6k、いいね 212（2026-12-09 時点）
@@ -11,8 +11,8 @@
 - **リポジトリ**: https://github.com/iori73/pptx-to-design 、main = 0834927（PR #10 のマージ）
 - **Development 版**: Figma の Plugins → Development → 「PPTX to Figma」は `~/dev/figma-plugin/pptx-to-design` の `dist/` を読む。
   - 公開する前に、このフォルダで `git pull` → `npm run build` をする（`dist/` は git に入っていない）
-- **残りの確認（未）**: Community 版（Development 版ではない）を一度起動し、取り込みオプションに3つ目のトグル「Auto Layout in cards (editable)」が出るか。
-  - 出ていれば、コードも 1.2 で公開されている。出なければ、もう一度 Publish new version をする
+- **Community 版の確認（済、2026-12-28）**: 河野が Community 版を起動し、取り込みオプションに「Auto Layout in cards (editable)」のトグルが出ることを確認した（既定でオフ、Organize layers の下）。
+  - コードも 1.2 で公開されている。再公開は不要。1.2.0 の公開作業で残っているものはない
 
 ## 1.2.0 で入ったもの（2026-12-08〜09）
 
